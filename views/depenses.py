@@ -23,6 +23,21 @@ MAPPING_MOIS = {
     "décembre": 12,
 }
 
+MOIS_OPTIONS_PERIODE = [
+    "Septembre 2026",
+    "Octobre 2026",
+    "Novembre 2026",
+    "Décembre 2026",
+    "Janvier 2027",
+    "Février 2027",
+    "Mars 2027",
+    "Avril 2027",
+    "Mai 2027",
+    "Juin 2027",
+    "Juillet 2027",
+    "Août 2027",
+]
+
 MOTS_LYCEE_KW = [
     "lycée",
     "lycee",
@@ -34,6 +49,23 @@ MOTS_LYCEE_KW = [
     "premiere",
     "terminale",
     "tle",
+]
+
+MOTS_COLLEGE_KW = [
+    "collège",
+    "college",
+    "6eme",
+    "6ème",
+    "6è",
+    "5eme",
+    "5ème",
+    "5è",
+    "4eme",
+    "4ème",
+    "4è",
+    "3eme",
+    "3ème",
+    "3è",
 ]
 
 
@@ -88,6 +120,16 @@ def extraire_periode_mois(mois_selectionne):
     return num_mois, annee_mois
 
 
+def get_index_mois_courant(options_liste, fallback=2):
+    now = datetime.now()
+    noms_fr = [
+        "Janvier", "Février", "Mars", "Avril", "Mai", "Juin",
+        "Juillet", "Août", "Septembre", "Octobre", "Novembre", "Décembre",
+    ]
+    libelle = f"{noms_fr[now.month - 1]} {now.year}"
+    return options_liste.index(libelle) if libelle in options_liste else fallback
+
+
 def depense_correspond_periode(dep, num_mois, annee_mois):
     for attr in ("date_depense", "date_paiement", "date_operation", "date", "created_at"):
         dt_obj = parse_date_securisee(getattr(dep, attr, None))
@@ -121,7 +163,7 @@ def calculer_net_exact_depuis_paie(db, target_school_id, beneficiaire_nom, mois_
         for entry in cahier_entries:
             try:
                 dt_obj = parse_date_securisee(getattr(entry, "date_cours", None))
-                if dt_obj and (dt_obj.month != num_mois or dt_obj.year != annee_mois):
+                if not dt_obj or dt_obj.month != num_mois or dt_obj.year != annee_mois:
                     continue
 
                 classe_entry = dict_classes_id.get(getattr(entry, "classe_id", None))
@@ -151,11 +193,10 @@ def calculer_net_exact_depuis_paie(db, target_school_id, beneficiaire_nom, mois_
                             break
 
                 if not matched_ens_id:
-                    texte_entree = (
-                        f"{getattr(entry, 'auteur_saisie', '')} "
-                        f"{getattr(entry, 'contenu', '')} "
-                        f"{getattr(entry, 'titre', '')}"
-                    ).lower()
+                    auteur_val = getattr(entry, "auteur_saisie", "") or ""
+                    contenu_val = getattr(entry, "contenu", "") or ""
+                    titre_val = getattr(entry, "titre", "") or ""
+                    texte_entree = f"{auteur_val} {contenu_val} {titre_val}".lower()
                     for ens in enseignants_db:
                         nom = str(getattr(ens, "nom", "") or "").strip().lower()
                         prenom = str(getattr(ens, "prenom", "") or "").strip().lower()
@@ -166,14 +207,11 @@ def calculer_net_exact_depuis_paie(db, target_school_id, beneficiaire_nom, mois_
                 if not matched_ens_id or matched_ens_id not in heures_par_cycle:
                     continue
 
-                cycle_str = (
-                    f"{getattr(classe_entry, 'cycle', '')} {getattr(classe_entry, 'libelle', '')}".lower()
-                    if classe_entry
-                    else ""
-                )
+                cycle_val = getattr(classe_entry, "cycle", "") if classe_entry else ""
+                libelle_val = getattr(classe_entry, "libelle", "") if classe_entry else ""
+                cycle_str = f"{cycle_val} {libelle_val}".lower()
                 is_lycee = any(kw in cycle_str for kw in MOTS_LYCEE_KW) or (
-                    classe_entry
-                    and str(getattr(classe_entry, "cycle", "")).lower() in ["lycee", "lycée"]
+                    classe_entry and str(cycle_val).lower() in ["lycee", "lycée"]
                 )
                 cycle_nom = "Lycée" if is_lycee else "Collège"
 
@@ -474,23 +512,16 @@ def afficher_depenses():
                                 st.rerun()
 
             elif type_saisie == "Salaire Vacation (Horaire)":
-                col_top1, col_top2 = st.columns(2)
+                col_top1, col_top2, col_top3 = st.columns(3)
                 with col_top1:
                     enseignant_concerne = st.selectbox(
                         "Enseignant / Vacataire *",
                         options=(liste_profs if liste_profs else ["Aucun enseignant enregistré"]),
                         key="vac_prof_select",
                     )
-                with col_top2:
-                    index_defaut_cycle = 0 if cycle_en_cours == "Collège" else 1
-                    cycle_vacation = st.selectbox(
-                        "Cycle d'enseignement (Vacation)",
-                        ["Collège", "Lycée"],
-                        index=index_defaut_cycle,
-                        key="vac_cycle_select",
-                    )
 
-                heures_auto = 0.0
+                prof_obj = None
+                cycles_prof = set()
                 if enseignants_db and enseignant_concerne != "Aucun enseignant enregistré":
                     prof_obj = next(
                         (
@@ -502,92 +533,134 @@ def afficher_depenses():
                         None,
                     )
                     if prof_obj:
-                        cahier_entries = (
-                            db.query(CahierTexte)
-                            .filter(CahierTexte.school_id == target_school_id)
-                            .all()
+                        txt_prof = (
+                            f"{getattr(prof_obj, 'cycle', '')} "
+                            f"{getattr(prof_obj, 'classes_attribuees', '')} "
+                            f"{getattr(prof_obj, 'classes', '')}"
+                        ).lower()
+                        if any(kw in txt_prof for kw in MOTS_LYCEE_KW):
+                            cycles_prof.add("Lycée")
+                        if any(kw in txt_prof for kw in MOTS_COLLEGE_KW):
+                            cycles_prof.add("Collège")
+
+                if st.session_state.get("vac_last_prof") != enseignant_concerne:
+                    st.session_state["vac_last_prof"] = enseignant_concerne
+                    if cycles_prof == {"Lycée"}:
+                        st.session_state["vac_cycle_select"] = "Lycée"
+                    elif cycles_prof == {"Collège"}:
+                        st.session_state["vac_cycle_select"] = "Collège"
+                    else:
+                        st.session_state["vac_cycle_select"] = (
+                            "Lycée"
+                            if str(cycle_en_cours).lower() in ("lycee", "lycée")
+                            else "Collège"
                         )
-                        classes_db = (
-                            db.query(Classe).filter(Classe.school_id == target_school_id).all()
-                        )
-                        dict_classes_id = {c.id: c for c in classes_db}
-                        matieres_db = (
-                            db.query(Matiere).filter(Matiere.school_id == target_school_id).all()
-                        )
-                        dict_matieres_id = {m.id: m for m in matieres_db}
 
-                        now = datetime.now()
-                        for entry in cahier_entries:
-                            dt_c = parse_date_securisee(getattr(entry, "date_cours", None))
-                            if dt_c and (dt_c.month != now.month or dt_c.year != now.year):
-                                continue
+                with col_top2:
+                    index_defaut_cycle = 0 if cycle_en_cours == "Collège" else 1
+                    cycle_vacation = st.selectbox(
+                        "Cycle d'enseignement (Vacation)",
+                        ["Collège", "Lycée"],
+                        index=index_defaut_cycle,
+                        key="vac_cycle_select",
+                    )
+                with col_top3:
+                    mois_vacation = st.selectbox(
+                        "Mois concerné par la vacation *",
+                        MOIS_OPTIONS_PERIODE,
+                        index=get_index_mois_courant(MOIS_OPTIONS_PERIODE, fallback=2),
+                        key="vac_mois_select",
+                    )
 
-                            matched_ens_id = getattr(entry, "enseignant_id", None)
-                            classe_entry = dict_classes_id.get(getattr(entry, "classe_id", None))
+                taux_defaut = 2000.0 if cycle_vacation == "Lycée" else 1500.0
+                if (
+                    st.session_state.get("vac_last_cycle") != cycle_vacation
+                    or "vac_taux_horaire" not in st.session_state
+                ):
+                    st.session_state["vac_last_cycle"] = cycle_vacation
+                    st.session_state["vac_taux_horaire"] = taux_defaut
 
-                            if not matched_ens_id and classe_entry and getattr(entry, "matiere_id", None):
-                                matiere_obj_db = dict_matieres_id.get(entry.matiere_id)
-                                nom_mat_db = (
-                                    str(
-                                        getattr(matiere_obj_db, "libelle", "")
-                                        or getattr(matiere_obj_db, "nom", "")
-                                    ).lower()
-                                    if matiere_obj_db
-                                    else ""
-                                )
-                                mat_attr = str(
-                                    getattr(prof_obj, "matieres_attribuees", "")
-                                    or getattr(prof_obj, "matieres", "")
+                num_mois_vac, annee_mois_vac = extraire_periode_mois(mois_vacation)
+
+                heures_auto = 0.0
+                if prof_obj:
+                    cahier_entries = (
+                        db.query(CahierTexte)
+                        .filter(CahierTexte.school_id == target_school_id)
+                        .all()
+                    )
+                    classes_db = (
+                        db.query(Classe).filter(Classe.school_id == target_school_id).all()
+                    )
+                    dict_classes_id = {c.id: c for c in classes_db}
+                    matieres_db = (
+                        db.query(Matiere).filter(Matiere.school_id == target_school_id).all()
+                    )
+                    dict_matieres_id = {m.id: m for m in matieres_db}
+
+                    for entry in cahier_entries:
+                        dt_c = parse_date_securisee(getattr(entry, "date_cours", None))
+                        if not dt_c or dt_c.month != num_mois_vac or dt_c.year != annee_mois_vac:
+                            continue
+
+                        matched_ens_id = getattr(entry, "enseignant_id", None)
+                        classe_entry = dict_classes_id.get(getattr(entry, "classe_id", None))
+
+                        if not matched_ens_id and classe_entry and getattr(entry, "matiere_id", None):
+                            matiere_obj_db = dict_matieres_id.get(entry.matiere_id)
+                            nom_mat_db = (
+                                str(
+                                    getattr(matiere_obj_db, "libelle", "")
+                                    or getattr(matiere_obj_db, "nom", "")
                                 ).lower()
-                                cls_attr = str(
-                                    getattr(prof_obj, "classes_attribuees", "")
-                                    or getattr(prof_obj, "classes", "")
-                                ).lower()
-                                if (classe_entry.libelle.lower() in cls_attr) and (
-                                    nom_mat_db and nom_mat_db in mat_attr
-                                ):
-                                    matched_ens_id = prof_obj.id
+                                if matiere_obj_db
+                                else ""
+                            )
+                            mat_attr = str(
+                                getattr(prof_obj, "matieres_attribuees", "")
+                                or getattr(prof_obj, "matieres", "")
+                            ).lower()
+                            cls_attr = str(
+                                getattr(prof_obj, "classes_attribuees", "")
+                                or getattr(prof_obj, "classes", "")
+                            ).lower()
+                            if (classe_entry.libelle.lower() in cls_attr) and (
+                                nom_mat_db and nom_mat_db in mat_attr
+                            ):
+                                matched_ens_id = prof_obj.id
 
-                            if not matched_ens_id:
-                                texte_entree = (
-                                    f"{getattr(entry, 'auteur_saisie', '')} "
-                                    f"{getattr(entry, 'contenu', '')} "
-                                    f"{getattr(entry, 'titre', '')}"
-                                ).lower()
-                                nom = str(getattr(prof_obj, "nom", "") or "").strip().lower()
-                                prenom = str(getattr(prof_obj, "prenom", "") or "").strip().lower()
-                                if (nom and nom in texte_entree) or (prenom and prenom in texte_entree):
-                                    matched_ens_id = prof_obj.id
+                        if not matched_ens_id:
+                            auteur_e = getattr(entry, "auteur_saisie", "") or ""
+                            contenu_e = getattr(entry, "contenu", "") or ""
+                            titre_e = getattr(entry, "titre", "") or ""
+                            texte_entree = f"{auteur_e} {contenu_e} {titre_e}".lower()
+                            nom = str(getattr(prof_obj, "nom", "") or "").strip().lower()
+                            prenom = str(getattr(prof_obj, "prenom", "") or "").strip().lower()
+                            if (nom and nom in texte_entree) or (prenom and prenom in texte_entree):
+                                matched_ens_id = prof_obj.id
 
-                            if matched_ens_id == prof_obj.id:
-                                classe_str = (
-                                    f"{getattr(classe_entry, 'cycle', '')} "
-                                    f"{getattr(classe_entry, 'libelle', '')}".lower()
-                                    if classe_entry
-                                    else ""
+                        if matched_ens_id == prof_obj.id:
+                            c_cyc = getattr(classe_entry, "cycle", "") if classe_entry else ""
+                            c_lib = getattr(classe_entry, "libelle", "") if classe_entry else ""
+                            classe_str = f"{c_cyc} {c_lib}".lower()
+                            is_lycee_cours = any(kw in classe_str for kw in MOTS_LYCEE_KW) or (
+                                classe_entry and str(c_cyc).lower() in ["lycee", "lycée"]
+                            )
+                            cycle_nom = "Lycée" if is_lycee_cours else "Collège"
+
+                            if cycle_nom == cycle_vacation:
+                                duree_str = str(getattr(entry, "duree_seance", "1"))
+                                chiffres = "".join(
+                                    [c for c in duree_str if c.isdigit() or c == "."]
                                 )
-                                is_lycee_cours = any(kw in classe_str for kw in MOTS_LYCEE_KW) or (
-                                    classe_entry
-                                    and str(getattr(classe_entry, "cycle", "")).lower()
-                                    in ["lycee", "lycée"]
-                                )
-                                cycle_nom = "Lycée" if is_lycee_cours else "Collège"
-
-                                if cycle_nom == cycle_vacation:
-                                    duree_str = str(getattr(entry, "duree_seance", "1"))
-                                    chiffres = "".join(
-                                        [c for c in duree_str if c.isdigit() or c == "."]
-                                    )
-                                    heures_auto += float(chiffres) if chiffres else 1.0
+                                heures_auto += float(chiffres) if chiffres else 1.0
 
                 col_calc1, col_calc2 = st.columns(2)
                 with col_calc1:
-                    taux_defaut = 1500.0 if cycle_vacation == "Collège" else 2000.0
                     taux_horaire = st.number_input(
                         "Taux Horaire (FCFA)",
                         min_value=0.0,
                         step=100.0,
-                        value=taux_defaut,
                         key="vac_taux_horaire",
                     )
                     mode_saisie_heures = st.radio(
@@ -600,7 +673,7 @@ def afficher_depenses():
                 with col_calc2:
                     if mode_saisie_heures == "Automatique (Cahier de texte)":
                         nombre_heures = float(heures_auto)
-                        st.info(f"📖 **Heures détectées :** {nombre_heures:g} h")
+                        st.info(f"📖 **Heures détectées ({mois_vacation}) :** {nombre_heures:g} h")
                     else:
                         nombre_heures = st.number_input(
                             "Nombre d'heures (Saisie / Ajustement manuel) *",
@@ -655,7 +728,8 @@ def afficher_depenses():
                         ref_clean = ref_piece.strip()
                         libelle_final = (
                             f"Salaire Vacation ({cycle_vacation}) - {enseignant_concerne} "
-                            f"({nombre_heures:g}h @ {formater_fcfa(taux_horaire)}F) [{mode_paiement}]"
+                            f"(Mois : {mois_vacation}) [{nombre_heures:g}h @ {formater_fcfa(taux_horaire)}F] "
+                            f"[{mode_paiement}]"
                         )
                         if (
                             not liste_profs
@@ -773,29 +847,7 @@ def afficher_depenses():
                 "du bénéficiaire se remplissent automatiquement."
             )
 
-            mois_options_mynita = [
-                "Septembre 2026",
-                "Octobre 2026",
-                "Novembre 2026",
-                "Décembre 2026",
-                "Janvier 2027",
-                "Février 2027",
-                "Mars 2027",
-                "Avril 2027",
-                "Mai 2027",
-                "Juin 2027",
-                "Juillet 2027",
-                "Août 2027",
-            ]
-            mois_courant_label = (
-                f"{['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'][datetime.now().month - 1]} "
-                f"{datetime.now().year}"
-            )
-            index_mois_mynita = (
-                mois_options_mynita.index(mois_courant_label)
-                if mois_courant_label in mois_options_mynita
-                else 2
-            )
+            index_mois_mynita = get_index_mois_courant(MOIS_OPTIONS_PERIODE, fallback=2)
 
             col_sel1, col_sel2 = st.columns(2)
             with col_sel1:
@@ -807,7 +859,7 @@ def afficher_depenses():
             with col_sel2:
                 mois_mynita = st.selectbox(
                     "Mois concerné",
-                    mois_options_mynita,
+                    MOIS_OPTIONS_PERIODE,
                     index=index_mois_mynita,
                     key="sel_mois_mynita",
                 )
