@@ -75,6 +75,37 @@ def formater_fcfa(montant):
     return f"{int(round(float(montant))):,}".replace(",", ".")
 
 
+def generer_prochaine_reference_piece(db, target_school_id, prefixe_base=None):
+    """Génère automatiquement le prochain numéro de pièce justificative (ex: BC-2026-24)."""
+    annee_courante = datetime.now().year
+    prefixe = prefixe_base or f"BC-{annee_courante}-"
+
+    dossiers = (
+        db.query(Depense)
+        .filter(
+            Depense.school_id == target_school_id,
+            Depense.reference_piece.like(f"{prefixe}%"),
+        )
+        .all()
+    )
+
+    max_num = 0
+    for dep in dossiers:
+        ref_val = str(getattr(dep, "reference_piece", "") or "").strip()
+        if ref_val.startswith(prefixe):
+            reste = ref_val[len(prefixe) :].strip()
+            chiffres = "".join([c for c in reste if c.isdigit()])
+            if chiffres:
+                try:
+                    num_int = int(chiffres)
+                    if num_int > max_num:
+                        max_num = num_int
+                except ValueError:
+                    pass
+
+    return f"{prefixe}{max_num + 1}"
+
+
 def parse_date_securisee(date_c):
     if not date_c:
         return None
@@ -770,12 +801,13 @@ def afficher_depenses():
                                 st.rerun()
 
             else:
+                ref_auto_classique = generer_prochaine_reference_piece(db, target_school_id)
                 with st.form("form_add_depense_classique"):
                     col1, col2 = st.columns(2)
                     with col1:
                         libelle_depense = st.text_input(
                             "Libellé / Motif de la dépense *",
-                            placeholder="Ex: Achat de fournitures pédagogiques",
+                            placeholder="Ex: Recharge Compteur",
                         )
                         montant = st.number_input(
                             "Montant (FCFA) *", min_value=0.0, step=1000.0, value=0.0
@@ -783,16 +815,18 @@ def afficher_depenses():
                         categorie = st.selectbox(
                             "Catégorie",
                             [
+                                "Charges administratives",
                                 "Fournitures scolaires",
                                 "Maintenance & Réparations",
-                                "Charges administratives",
                                 "Énergie & Eau",
                                 "Divers",
                             ],
                         )
                     with col2:
                         ref_piece = st.text_input(
-                            "N° de Pièce Justificative / Facture *", placeholder="Ex: BC-2026-001"
+                            "N° de Pièce Justificative / Facture *",
+                            value=ref_auto_classique,
+                            help="Rempli automatiquement selon la dernière pièce enregistrée.",
                         )
                         mode_paiement = st.selectbox(
                             "Mode de décaissement",

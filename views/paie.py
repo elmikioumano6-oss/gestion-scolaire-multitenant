@@ -1,3 +1,5 @@
+import re
+import unicodedata
 from datetime import datetime
 import streamlit as st
 import streamlit.components.v1 as components
@@ -22,6 +24,106 @@ MAPPING_MOIS = {
     "decembre": 12,
     "décembre": 12,
 }
+
+POSTES_ADMINISTRATIFS = [
+    "proviseur",
+    "directeur",
+    "censeur",
+    "surveillant",
+    "comptable",
+    "econome",
+    "économe",
+    "gardien",
+    "secretaire",
+    "secrétaire",
+    "informaticien",
+    "planton",
+    "admin",
+    "administrateur",
+    "administration",
+    "intendant",
+    "bibliothecaire",
+    "bibliothécaire",
+]
+
+
+def normaliser_texte(texte):
+    if not texte:
+        return ""
+    s = str(texte).strip().lower()
+    s = unicodedata.normalize("NFD", s)
+    s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
+    s = re.sub(r"[^a-z0-9\s]", " ", s)
+    return " ".join(s.split())
+
+
+def est_role_administratif(role_ou_poste):
+    norm = normaliser_texte(role_ou_poste)
+    if not norm:
+        return False
+    if "enseignant" in norm or "professeur" in norm or "vacataire" in norm:
+        return False
+    return any(re.search(rf"(?<!\w){re.escape(normaliser_texte(p))}(?!\w)", norm) for p in POSTES_ADMINISTRATIFS)
+
+
+def collecter_identites_administratives(db, school_id, tous_enseignants):
+    """Retourne un ensemble de noms/identifiants normalisés correspondant au personnel administratif."""
+    identites_admin = set()
+
+    users_query = db.query(User)
+    if school_id:
+        users_query = users_query.filter(User.school_id == school_id)
+
+    for u in users_query.all():
+        role_val = getattr(u, "role", "") or ""
+        poste_val = getattr(u, "poste", "") or getattr(u, "fonction", "") or ""
+        if est_role_administratif(role_val) or est_role_administratif(poste_val):
+            for champ in ("username", "nom_complet", "nom", "prenom", "email"):
+                val = normaliser_texte(getattr(u, champ, "") or "")
+                if val:
+                    identites_admin.add(val)
+            nom_u = normaliser_texte(getattr(u, "nom", "") or "")
+            prenom_u = normaliser_texte(getattr(u, "prenom", "") or "")
+            if nom_u and prenom_u:
+                identites_admin.add(f"{nom_u} {prenom_u}")
+                identites_admin.add(f"{prenom_u} {nom_u}")
+
+    for ens in tous_enseignants:
+        for attr in ("role", "poste", "fonction", "statut", "type_personnel"):
+            val_attr = getattr(ens, attr, "") or ""
+            if est_role_administratif(val_attr):
+                nom_e = normaliser_texte(getattr(ens, "nom", "") or "")
+                prenom_e = normaliser_texte(getattr(ens, "prenom", "") or "")
+                if nom_e:
+                    identites_admin.add(nom_e)
+                if nom_e and prenom_e:
+                    identites_admin.add(f"{nom_e} {prenom_e}")
+                    identites_admin.add(f"{prenom_e} {nom_e}")
+                break
+
+    return identites_admin
+
+
+def est_enseignant_administratif(ens, identites_admin):
+    if not ens:
+        return False
+    for attr in ("role", "poste", "fonction", "statut", "type_personnel"):
+        if est_role_administratif(getattr(ens, attr, "") or ""):
+            return True
+
+    nom_e = normaliser_texte(getattr(ens, "nom", "") or "")
+    prenom_e = normaliser_texte(getattr(ens, "prenom", "") or "")
+    candidats = set()
+    if nom_e:
+        candidats.add(nom_e)
+    if nom_e and prenom_e:
+        candidats.add(f"{nom_e} {prenom_e}")
+        candidats.add(f"{prenom_e} {nom_e}")
+
+    for cand in candidats:
+        if cand and len(cand) > 2 and cand in identites_admin:
+            return True
+    return False
 
 
 def format_fcfa(montant):
@@ -77,15 +179,39 @@ def extraire_periode_mois(mois_label):
     return num_mois, annee_mois
 
 
+def extraire_mois_libelle_depense(libelle_dep):
+    if not libelle_dep:
+        return None
+    match = re.search(
+        r"\(\s*mois\s*:\s*([a-zàâäéèêëîïôöùûüç]+)\s*\)",
+        str(libelle_dep).lower(),
+    )
+    if match:
+        mot_mois = match.group(1).strip()
+        return MAPPING_MOIS.get(mot_mois)
+    return None
+
+
 def depense_correspond_periode(dep, num_mois, annee_mois):
-    """Vérifie si une dépense appartient au mois et à l'année sélectionnés."""
+    libelle_val = getattr(dep, "libelle", "") or ""
+    motif_val = getattr(dep, "motif", "") or ""
+    libelle_dep = str(libelle_val or motif_val)
+
+    mois_explicite = extraire_mois_libelle_depense(libelle_dep)
+    if mois_explicite is not None and mois_explicite != num_mois:
+        return False
+
     for attr in ("date_depense", "date_paiement", "date_operation", "date", "created_at"):
         val_date = getattr(dep, attr, None)
         parsed = parse_date_securisee(val_date)
         if parsed is not None:
+            if mois_explicite is not None:
+                return mois_explicite == num_mois
             return parsed.month == num_mois and parsed.year == annee_mois
 
-    # Repli éventuel sur un champ texte/entier de mois si aucune date n'est renseignée
+    if mois_explicite is not None:
+        return mois_explicite == num_mois
+
     mois_attr = getattr(dep, "mois", None)
     if mois_attr is not None:
         try:
@@ -103,11 +229,42 @@ def depense_correspond_periode(dep, num_mois, annee_mois):
     return False
 
 
+def enseignant_correspond_depense(ens, libelle_dep, beneficiaire_dep):
+    nom_raw = getattr(ens, "nom", "") or ""
+    prenom_raw = getattr(ens, "prenom", "") or ""
+    nom_p = " ".join(str(nom_raw).strip().lower().split())
+    prenom_p = " ".join(str(prenom_raw).strip().lower().split())
+    nom_complet_1 = f"{nom_p} {prenom_p}".strip()
+    nom_complet_2 = f"{prenom_p} {nom_p}".strip()
+
+    texte_cible = f"{libelle_dep} {beneficiaire_dep}".lower()
+
+    for candidat in (nom_complet_1, nom_complet_2):
+        if candidat and len(candidat) > 2 and re.search(
+            rf"(?<!\w){re.escape(candidat)}(?!\w)", texte_cible
+        ):
+            return True
+
+    if nom_p and prenom_p:
+        has_nom = bool(re.search(rf"(?<!\w){re.escape(nom_p)}(?!\w)", texte_cible))
+        has_prenom = bool(re.search(rf"(?<!\w){re.escape(prenom_p)}(?!\w)", texte_cible))
+        if has_nom and has_prenom:
+            return True
+        return False
+
+    if nom_p and len(nom_p) > 2:
+        return bool(re.search(rf"(?<!\w){re.escape(nom_p)}(?!\w)", texte_cible))
+
+    return False
+
+
 def is_cours_lycee(classe_entry, mots_lycee_kw):
     if not classe_entry:
         return False
-    cycle_str = f"{getattr(classe_entry, 'cycle', '')} {getattr(classe_entry, 'libelle', '')}".lower()
-    cycle_db = str(getattr(classe_entry, 'cycle', '')).lower()
+    c_cyc = getattr(classe_entry, "cycle", "") or ""
+    c_lib = getattr(classe_entry, "libelle", "") or ""
+    cycle_str = f"{c_cyc} {c_lib}".lower()
+    cycle_db = str(c_cyc).lower()
     cond_kw = any(kw in cycle_str for kw in mots_lycee_kw)
     cond_tag = any(
         k in cycle_str
@@ -138,24 +295,11 @@ def afficher_etat_paie_administration(mois, date_paie):
             utilisateurs_query = utilisateurs_query.filter(User.school_id == school_id)
         tous_utilisateurs = utilisateurs_query.all()
 
-        postes_administratifs = [
-            "proviseur",
-            "directeur",
-            "censeur",
-            "surveillant",
-            "comptable",
-            "econome",
-            "gardien",
-            "secretaire",
-            "informaticien",
-            "planton",
-            "admin",
-        ]
         personnels = []
         for u in tous_utilisateurs:
-            role_lower = str(getattr(u, "role", "")).lower()
+            role_lower = str(getattr(u, "role", "") or "").lower()
             if (
-                any(p in role_lower for p in postes_administratifs)
+                any(p in role_lower for p in [normaliser_texte(x) for x in POSTES_ADMINISTRATIFS])
                 and "enseignant" not in role_lower
                 and "professeur" not in role_lower
             ):
@@ -167,7 +311,9 @@ def afficher_etat_paie_administration(mois, date_paie):
             else db.query(Depense)
         )
         depenses_periode = [
-            dep for dep in depenses_query.all() if depense_correspond_periode(dep, num_mois, annee_mois)
+            dep
+            for dep in depenses_query.all()
+            if depense_correspond_periode(dep, num_mois, annee_mois)
         ]
 
         lignes_html = ""
@@ -181,48 +327,48 @@ def afficher_etat_paie_administration(mois, date_paie):
             for i, p in enumerate(personnels, 1):
                 salaire_base = float(getattr(p, "salaire_base", 0.0) or 0.0)
                 primes = float(getattr(p, "primes_fixes", 0.0) or 0.0)
-                nom_complet = getattr(p, "username", f"Agent {i}")
+                nom_complet = str(getattr(p, "username", f"Agent {i}") or f"Agent {i}").strip()
                 acompte_depenses = 0.0
                 for dep in depenses_periode:
-                    libelle_dep = str(
-                        getattr(dep, "libelle", "") or getattr(dep, "motif", "") or ""
-                    ).lower()
+                    lib_raw = getattr(dep, "libelle", "") or ""
+                    mot_raw = getattr(dep, "motif", "") or ""
+                    libelle_dep = str(lib_raw or mot_raw).lower()
                     beneficiaire_dep = str(getattr(dep, "beneficiaire", "") or "").lower()
-                    if (
-                        nom_complet.lower() in libelle_dep
-                        or nom_complet.lower() in beneficiaire_dep
-                    ):
-                        if any(k in libelle_dep for k in ["acompte", "avance", "paie"]):
+                    if any(k in libelle_dep for k in ["acompte", "avance", "paie"]):
+                        if nom_complet.lower() and re.search(
+                            rf"(?<!\w){re.escape(nom_complet.lower())}(?!\w)",
+                            f"{libelle_dep} {beneficiaire_dep}",
+                        ):
                             acompte_depenses += float(getattr(dep, "montant", 0.0) or 0.0)
                 acompte = float(getattr(p, "acompte", 0.0) or 0.0) + acompte_depenses
                 poste = getattr(p, "role", "Administratif")
                 net_a_payer = salaire_base + primes - acompte
                 total_net_global += net_a_payer
                 lignes_html += (
-                    f"<tr><td style='text-align: center;'>{i}</td>"
-                    f"<td><b>{nom_complet}</b></td>"
-                    f"<td>{str(poste).capitalize()}</td>"
-                    f"<td style='text-align: right;'>{format_fcfa(salaire_base)}</td>"
-                    f"<td style='text-align: right;'>{format_fcfa(primes)}</td>"
-                    f"<td style='text-align: right;'>{format_fcfa(acompte)}</td>"
-                    f"<td style='text-align: right; background-color: #f8fafc;'><b>{format_fcfa(net_a_payer)}</b></td>"
-                    f"<td></td></tr>"
+                    "<tr><td style='text-align: center;'>" + str(i) + "</td>"
+                    + "<td><b>" + str(nom_complet) + "</b></td>"
+                    + "<td>" + str(poste).capitalize() + "</td>"
+                    + "<td style='text-align: right;'>" + format_fcfa(salaire_base) + "</td>"
+                    + "<td style='text-align: right;'>" + format_fcfa(primes) + "</td>"
+                    + "<td style='text-align: right;'>" + format_fcfa(acompte) + "</td>"
+                    + "<td style='text-align: right; background-color: #f8fafc;'><b>" + format_fcfa(net_a_payer) + "</b></td>"
+                    + "<td></td></tr>"
                 )
         html_content = (
-            f"<!DOCTYPE html><html><head><meta charset='utf-8'>"
-            f"<style>@page {{ size: A4 landscape; margin: 10mm; }} body {{ font-family: Arial, sans-serif; }} "
-            f"table {{ width: 100%; border-collapse: collapse; font-size: 0.75rem; margin-top: 10px; }} "
-            f"th, td {{ border: 1px solid #000080; padding: 6px 8px; }} "
-            f"th {{ background-color: #800020; color: #FFFFFF; text-align: center; }}</style></head><body>"
-            f"<div style='text-align:center; margin-bottom:15px;'>"
-            f"<button onclick='window.print()' style='background:#000080; color:white; padding:10px 24px; font-weight:bold; border:none; border-radius:6px; cursor:pointer;'>🖨️ Imprimer</button></div>"
-            f"<div style='width:277mm; margin:0 auto; background:#FFF; padding:12mm; border:1.5px solid #000080;'>"
-            f"<table><tr><td style='border:none; font-weight:bold;'>{nom_ecole}<br>{adresse_ecole}</td>"
-            f"<td style='border:none; text-align:right;'><b>ETAT DE PAIE — ADMINISTRATIF</b><br>Mois : <b>{mois}</b><br>Date : <b>{date_paie.strftime('%d/%m/%Y')}</b></td></tr></table>"
-            f"<table><thead><tr><th>N°</th><th>Nom & Prénom</th><th>Poste</th><th>Salaire de Base</th><th>Primes</th><th>Acomptes</th><th>Net à Payer</th><th>Signature</th></tr></thead>"
-            f"<tbody>{lignes_html}</tbody>"
-            f"<tfoot><tr style='background:#000080; color:#FFF; font-weight:bold;'><td colspan='6' style='text-align:right;'>TOTAL GENERAL :</td>"
-            f"<td style='text-align:right;'>{format_fcfa(total_net_global)} FCFA</td><td></td></tr></tfoot></table></div></body></html>"
+            "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+            + "<style>@page { size: A4 landscape; margin: 10mm; } body { font-family: Arial, sans-serif; } "
+            + "table { width: 100%; border-collapse: collapse; font-size: 0.75rem; margin-top: 10px; } "
+            + "th, td { border: 1px solid #000080; padding: 6px 8px; } "
+            + "th { background-color: #800020; color: #FFFFFF; text-align: center; }</style></head><body>"
+            + "<div style='text-align:center; margin-bottom:15px;'>"
+            + "<button onclick='window.print()' style='background:#000080; color:white; padding:10px 24px; font-weight:bold; border:none; border-radius:6px; cursor:pointer;'>Imprimer</button></div>"
+            + "<div style='width:277mm; margin:0 auto; background:#FFF; padding:12mm; border:1.5px solid #000080;'>"
+            + "<table><tr><td style='border:none; font-weight:bold;'>" + nom_ecole + "<br>" + adresse_ecole + "</td>"
+            + "<td style='border:none; text-align:right;'><b>ETAT DE PAIE - ADMINISTRATIF</b><br>Mois : <b>" + str(mois) + "</b><br>Date : <b>" + date_paie.strftime("%d/%m/%Y") + "</b></td></tr></table>"
+            + "<table><thead><tr><th>N°</th><th>Nom & Prénom</th><th>Poste</th><th>Salaire de Base</th><th>Primes</th><th>Acomptes</th><th>Net à Payer</th><th>Signature</th></tr></thead>"
+            + "<tbody>" + lignes_html + "</tbody>"
+            + "<tfoot><tr style='background:#000080; color:#FFF; font-weight:bold;'><td colspan='6' style='text-align:right;'>TOTAL GENERAL :</td>"
+            + "<td style='text-align:right;'>" + format_fcfa(total_net_global) + " FCFA</td><td></td></tr></tfoot></table></div></body></html>"
         )
         components.html(html_content, height=620, scrolling=True)
     except Exception as e:
@@ -249,9 +395,18 @@ def afficher_etat_paie_vacataires(mois, date_paie, cycle_filtre="Tous les cycles
         enseignants_query = db.query(Enseignant)
         if school_id:
             enseignants_query = enseignants_query.filter(Enseignant.school_id == school_id)
-        tous_enseignants = enseignants_query.all()
-        if not tous_enseignants:
+        tous_enseignants_bruts = enseignants_query.all()
+        if not tous_enseignants_bruts:
             st.warning("Aucun enseignant enregistré.")
+            return
+
+        # Exclusion stricte de tout personnel administratif (même s'il a des heures d'enseignement)
+        identites_admin = collecter_identites_administratives(db, school_id, tous_enseignants_bruts)
+        tous_enseignants = [
+            ens for ens in tous_enseignants_bruts if not est_enseignant_administratif(ens, identites_admin)
+        ]
+        if not tous_enseignants:
+            st.info("Aucun enseignant vacataire (hors personnel administratif) enregistré.")
             return
 
         dict_enseignants = {e.id: e for e in tous_enseignants}
@@ -319,23 +474,30 @@ def afficher_etat_paie_vacataires(mois, date_paie, cycle_filtre="Tous les cycles
                 if getattr(entry, "matiere_id", None):
                     mat_obj = dict_matieres_id.get(entry.matiere_id)
                     if mat_obj:
-                        nom_mat_entry = getattr(mat_obj, "libelle", "") or getattr(mat_obj, "nom", "")
+                        nom_mat_entry = (
+                            getattr(mat_obj, "libelle", "") or getattr(mat_obj, "nom", "") or ""
+                        )
                 if not matched_ens_id and classe_entry and getattr(entry, "matiere_id", None):
                     matiere_obj_db = dict_matieres_id.get(entry.matiere_id)
                     nom_mat_db = (
                         str(
                             getattr(matiere_obj_db, "libelle", "")
                             or getattr(matiere_obj_db, "nom", "")
+                            or ""
                         ).lower()
                         if matiere_obj_db
                         else ""
                     )
                     for ens in tous_enseignants:
                         mat_attr = str(
-                            getattr(ens, "matieres_attribuees", "") or getattr(ens, "matieres", "")
+                            getattr(ens, "matieres_attribuees", "")
+                            or getattr(ens, "matieres", "")
+                            or ""
                         ).lower()
                         cls_attr = str(
-                            getattr(ens, "classes_attribuees", "") or getattr(ens, "classes", "")
+                            getattr(ens, "classes_attribuees", "")
+                            or getattr(ens, "classes", "")
+                            or ""
                         ).lower()
                         if (classe_entry.libelle.lower() in cls_attr) and (
                             nom_mat_db and nom_mat_db in mat_attr
@@ -343,22 +505,21 @@ def afficher_etat_paie_vacataires(mois, date_paie, cycle_filtre="Tous les cycles
                             matched_ens_id = ens.id
                             break
                 if not matched_ens_id:
-                    texte_entree = (
-                        f"{getattr(entry, 'auteur_saisie', '')} "
-                        f"{getattr(entry, 'contenu', '')} "
-                        f"{getattr(entry, 'titre', '')}"
-                    ).lower()
+                    aut_s = getattr(entry, "auteur_saisie", "") or ""
+                    con_s = getattr(entry, "contenu", "") or ""
+                    tit_s = getattr(entry, "titre", "") or ""
+                    texte_entree = f"{aut_s} {con_s} {tit_s}".lower()
                     for ens in tous_enseignants:
                         nom = str(getattr(ens, "nom", "") or "").strip().lower()
                         prenom = str(getattr(ens, "prenom", "") or "").strip().lower()
                         if (nom and nom in texte_entree) or (prenom and prenom in texte_entree):
                             matched_ens_id = ens.id
                             break
-                if not matched_ens_id:
+                if not matched_ens_id or matched_ens_id not in dict_enseignants:
                     continue
                 is_lycee_cours = is_cours_lycee(classe_entry, mots_lycee_kw)
                 cycle_nom = "Lycée" if is_lycee_cours else "Collège"
-                duree_str = str(getattr(entry, "duree_seance", "1"))
+                duree_str = str(getattr(entry, "duree_seance", "1") or "1")
                 chiffres = "".join([c for c in duree_str if c.isdigit() or c == "."])
                 try:
                     duree_val = float(chiffres) if chiffres else 1.0
@@ -375,11 +536,10 @@ def afficher_etat_paie_vacataires(mois, date_paie, cycle_filtre="Tous les cycles
 
         for ens in tous_enseignants:
             try:
-                txt_prof = (
-                    f"{getattr(ens, 'classes_attribuees', '')} "
-                    f"{getattr(ens, 'classes', '')} "
-                    f"{getattr(ens, 'matieres_attribuees', '')}"
-                ).lower()
+                cls_a = getattr(ens, "classes_attribuees", "") or ""
+                cls_b = getattr(ens, "classes", "") or ""
+                mat_a = getattr(ens, "matieres_attribuees", "") or ""
+                txt_prof = f"{cls_a} {cls_b} {mat_a}".lower()
                 is_lycee = any(kw in txt_prof for kw in mots_lycee_kw) or any(
                     k in txt_prof
                     for k in [
@@ -411,7 +571,11 @@ def afficher_etat_paie_vacataires(mois, date_paie, cycle_filtre="Tous les cycles
                         "3è",
                     ]
                 )
-                mat_base = getattr(ens, "matieres_attribuees", "") or getattr(ens, "matieres", "")
+                mat_base = (
+                    getattr(ens, "matieres_attribuees", "")
+                    or getattr(ens, "matieres", "")
+                    or ""
+                )
                 if is_lycee:
                     cycles_detectes[ens.id].add("Lycée")
                     if mat_base and not matieres_par_cycle[ens.id]["Lycée"]:
@@ -429,7 +593,6 @@ def afficher_etat_paie_vacataires(mois, date_paie, cycle_filtre="Tous les cycles
             if cycles_dict["Collège"] > 0:
                 cycles_detectes[ens_id].add("Collège")
 
-        # --- FILTRAGE STRICT DES ACOMPTES / AVANCES SUR LE MOIS ET L'ANNÉE SÉLECTIONNÉS ---
         acomptes_depenses_dict = {}
         depenses_query = (
             db.query(Depense).filter(Depense.school_id == school_id)
@@ -441,34 +604,31 @@ def afficher_etat_paie_vacataires(mois, date_paie, cycle_filtre="Tous les cycles
         for dep in depenses_list:
             if not depense_correspond_periode(dep, num_mois, annee_mois):
                 continue
-            libelle_dep = str(
-                getattr(dep, "libelle", "") or getattr(dep, "motif", "") or ""
-            ).lower()
+            lib_d = getattr(dep, "libelle", "") or ""
+            mot_d = getattr(dep, "motif", "") or ""
+            libelle_dep = str(lib_d or mot_d).lower()
             beneficiaire_dep = str(getattr(dep, "beneficiaire", "") or "").lower()
             if any(k in libelle_dep for k in ["acompte", "avance", "paie"]):
                 montant_dep = float(getattr(dep, "montant", 0.0) or 0.0)
                 for ens in tous_enseignants:
-                    nom_p = str(getattr(ens, "nom", "")).strip().lower()
-                    prenom_p = str(getattr(ens, "prenom", "")).strip().lower()
-                    nom_complet_ens = f"{nom_p} {prenom_p}".strip()
-                    if (
-                        (nom_p and (nom_p in libelle_dep or nom_p in beneficiaire_dep))
-                        or (prenom_p and (prenom_p in libelle_dep or prenom_p in beneficiaire_dep))
-                        or (nom_complet_ens and nom_complet_ens in libelle_dep)
-                    ):
+                    if enseignant_correspond_depense(ens, libelle_dep, beneficiaire_dep):
                         acomptes_depenses_dict[ens.id] = (
                             acomptes_depenses_dict.get(ens.id, 0.0) + montant_dep
                         )
 
         lignes_paie_data = []
+        enseignants_acompte_appliques = set()
+        enseignants_retenue_appliques = set()
+
         for ens_id, cycles_dict in heures_par_cycle.items():
             ens = dict_enseignants.get(ens_id)
             if not ens:
                 continue
-            nom_ens = f"{getattr(ens, 'nom', '')} {getattr(ens, 'prenom', '')}".strip() or "Enseignant"
+            nom_ens = (
+                f"{getattr(ens, 'nom', '')} {getattr(ens, 'prenom', '')}".strip() or "Enseignant"
+            )
             retenue = float(getattr(ens, "retenue", 0.0) or 0.0)
 
-            # Acompte enregistré directement sur l'enseignant : uniquement s'il appartient à la période courante
             acompte_base_val = float(getattr(ens, "acompte", 0.0) or 0.0)
             date_ac_ens = parse_date_securisee(
                 getattr(ens, "date_acompte", None) or getattr(ens, "updated_at", None)
@@ -481,7 +641,6 @@ def afficher_etat_paie_vacataires(mois, date_paie, cycle_filtre="Tous les cycles
             cycles_valides = cycles_detectes.get(ens_id, set())
             if not cycles_valides:
                 cycles_valides = {"Collège"}
-            list_cycles_ordre = list(cycles_valides)
 
             for cycle_nom in ["Collège", "Lycée"]:
                 heures = cycles_dict[cycle_nom]
@@ -495,27 +654,35 @@ def afficher_etat_paie_vacataires(mois, date_paie, cycle_filtre="Tous les cycles
                         or ""
                     )
                     if mat_attr:
-                        mats_cycle = [m.strip() for m in mat_attr.split(",")]
+                        mats_cycle = [m.strip() for m in str(mat_attr).split(",")]
                 matiere_str = ", ".join(mats_cycle) if mats_cycle else "Matière non spécifiée"
                 taux_horaire = 2000.0 if cycle_nom == "Lycée" else 1500.0
                 brut = heures * taux_horaire
-                is_first_cycle = (cycle_nom == list_cycles_ordre[0]) if list_cycles_ordre else True
-                net_a_payer = max(
-                    0.0,
-                    brut
-                    - (retenue if cycle_nom == "Collège" else 0.0)
-                    - (acompte_total if is_first_cycle else 0.0),
-                )
+
+                appliquer_acompte = False
+                if acompte_total > 0 and ens_id not in enseignants_acompte_appliques:
+                    appliquer_acompte = True
+                    enseignants_acompte_appliques.add(ens_id)
+
+                appliquer_retenue = False
+                if retenue > 0 and ens_id not in enseignants_retenue_appliques:
+                    appliquer_retenue = True
+                    enseignants_retenue_appliques.add(ens_id)
+
+                acompte_ligne = acompte_total if appliquer_acompte else 0.0
+                retenue_ligne = retenue if appliquer_retenue else 0.0
+                net_a_payer = max(0.0, brut - retenue_ligne - acompte_ligne)
+
                 lignes_paie_data.append(
                     {
                         "cycle_ligne": cycle_nom,
                         "nom": f"{nom_ens} ({cycle_nom})",
-                        "matiere": f"{matiere_str} — {cycle_nom}",
+                        "matiere": f"{matiere_str} - {cycle_nom}",
                         "heures": heures,
                         "taux": taux_horaire,
                         "brut": brut,
-                        "retenue": retenue if cycle_nom == "Collège" else 0.0,
-                        "acompte": acompte_total if is_first_cycle else 0.0,
+                        "retenue": retenue_ligne,
+                        "acompte": acompte_ligne,
                         "net": net_a_payer,
                     }
                 )
@@ -528,9 +695,9 @@ def afficher_etat_paie_vacataires(mois, date_paie, cycle_filtre="Tous les cycles
                 continue
             lignes_filtrees.append(row)
 
-        st.markdown(f"### 🎓 Gestion des Heures & Paie — Vacataires ({cycle_filtre} - {mois})")
+        st.markdown(f"### Gestion des Heures & Paie - Vacataires ({cycle_filtre} - {mois})")
         if not lignes_filtrees:
-            st.info(f"ℹ️ Aucun enseignant trouvé pour le filtre : **{cycle_filtre}**.")
+            st.info(f"Aucun enseignant trouvé pour le filtre : **{cycle_filtre}**.")
             return
 
         lignes_html = ""
@@ -540,36 +707,36 @@ def afficher_etat_paie_vacataires(mois, date_paie, cycle_filtre="Tous les cycles
             total_heures_global += row["heures"]
             total_net_global += row["net"]
             lignes_html += (
-                f"<tr><td style='text-align: center;'>{i}</td>"
-                f"<td><b>{row['nom']}</b></td>"
-                f"<td>{row['matiere']}</td>"
-                f"<td style='text-align: center;'>{row['heures']:g} h</td>"
-                f"<td style='text-align: right;'>{format_taux(row['taux'])}</td>"
-                f"<td style='text-align: right;'>{format_fcfa(row['brut'])}</td>"
-                f"<td style='text-align: right;'>{format_fcfa(row['retenue'])}</td>"
-                f"<td style='text-align: right;'>{format_fcfa(row['acompte'])}</td>"
-                f"<td style='text-align: right; background-color: #f8fafc;'><b>{format_fcfa(row['net'])}</b></td>"
-                f"<td></td></tr>"
+                "<tr><td style='text-align: center;'>" + str(i) + "</td>"
+                + "<td><b>" + str(row["nom"]) + "</b></td>"
+                + "<td>" + str(row["matiere"]) + "</td>"
+                + "<td style='text-align: center;'>" + f"{row['heures']:g} h" + "</td>"
+                + "<td style='text-align: right;'>" + format_taux(row["taux"]) + "</td>"
+                + "<td style='text-align: right;'>" + format_fcfa(row["brut"]) + "</td>"
+                + "<td style='text-align: right;'>" + format_fcfa(row["retenue"]) + "</td>"
+                + "<td style='text-align: right;'>" + format_fcfa(row["acompte"]) + "</td>"
+                + "<td style='text-align: right; background-color: #f8fafc;'><b>" + format_fcfa(row["net"]) + "</b></td>"
+                + "<td></td></tr>"
             )
 
         cycle_upper_str = cycle_filtre.upper()
-        titre_bouton_imprimer = f"🖨️ Imprimer l'État Officiel de Paie — Vacataires ({cycle_filtre})"
+        titre_bouton_imprimer = f"Imprimer l'État Officiel de Paie - Vacataires ({cycle_filtre})"
         html_content = (
-            f"<!DOCTYPE html><html><head><meta charset='utf-8'>"
-            f"<style>@page {{ size: A4 landscape; margin: 10mm; }} body {{ font-family: Arial, sans-serif; }} "
-            f"table {{ width: 100%; border-collapse: collapse; font-size: 0.75rem; margin-top: 10px; }} "
-            f"th, td {{ border: 1px solid #000080; padding: 6px 8px; }} "
-            f"th {{ background-color: #800020; color: #FFFFFF; text-align: center; }}</style></head><body>"
-            f"<div style='text-align:center; margin-bottom:15px;'>"
-            f"<button onclick='window.print()' style='background:#000080; color:white; padding:10px 24px; font-weight:bold; border:none; border-radius:6px; cursor:pointer;'>{titre_bouton_imprimer}</button></div>"
-            f"<div style='width:277mm; margin:0 auto; background:#FFF; padding:12mm; border:1.5px solid #000080;'>"
-            f"<table><tr><td style='border:none; font-weight:bold;'>{nom_ecole}<br>{adresse_ecole}</td>"
-            f"<td style='border:none; text-align:right;'><b>ÉTAT RÉCAPITULATIF DE PAIE — VACATAIRES ({cycle_upper_str})</b><br>Période : <b>{mois}</b><br>Date d'édition : <b>{date_paie.strftime('%d/%m/%Y')}</b></td></tr></table>"
-            f"<table><thead><tr><th>N°</th><th>Nom & Prénom</th><th>Matières Enseignées</th><th>Volume Horaire</th><th>Taux Horaire</th><th>Montant Brut</th><th>Retenues</th><th>Acomptes</th><th>Net à Payer (FCFA)</th><th>Visa & Signature</th></tr></thead>"
-            f"<tbody>{lignes_html}</tbody>"
-            f"<tfoot><tr style='background:#000080; color:#FFF; font-weight:bold;'><td colspan='3' style='text-align:right;'>TOTAUX GLOBAUX :</td>"
-            f"<td style='text-align:center;'>{total_heures_global:g} h</td><td colspan='4' style='text-align:right;'>TOTAL GÉNÉRAL NET :</td>"
-            f"<td style='text-align:right;'>{format_fcfa(total_net_global)} FCFA</td><td></td></tr></tfoot></table></div></body></html>"
+            "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+            + "<style>@page { size: A4 landscape; margin: 10mm; } body { font-family: Arial, sans-serif; } "
+            + "table { width: 100%; border-collapse: collapse; font-size: 0.75rem; margin-top: 10px; } "
+            + "th, td { border: 1px solid #000080; padding: 6px 8px; } "
+            + "th { background-color: #800020; color: #FFFFFF; text-align: center; }</style></head><body>"
+            + "<div style='text-align:center; margin-bottom:15px;'>"
+            + "<button onclick='window.print()' style='background:#000080; color:white; padding:10px 24px; font-weight:bold; border:none; border-radius:6px; cursor:pointer;'>" + titre_bouton_imprimer + "</button></div>"
+            + "<div style='width:277mm; margin:0 auto; background:#FFF; padding:12mm; border:1.5px solid #000080;'>"
+            + "<table><tr><td style='border:none; font-weight:bold;'>" + nom_ecole + "<br>" + adresse_ecole + "</td>"
+            + "<td style='border:none; text-align:right;'><b>ÉTAT RÉCAPITULATIF DE PAIE - VACATAIRES (" + cycle_upper_str + ")</b><br>Période : <b>" + str(mois) + "</b><br>Date d'édition : <b>" + date_paie.strftime("%d/%m/%Y") + "</b></td></tr></table>"
+            + "<table><thead><tr><th>N°</th><th>Nom & Prénom</th><th>Matières Enseignées</th><th>Volume Horaire</th><th>Taux Horaire</th><th>Montant Brut</th><th>Retenues</th><th>Acomptes</th><th>Net à Payer (FCFA)</th><th>Visa & Signature</th></tr></thead>"
+            + "<tbody>" + lignes_html + "</tbody>"
+            + "<tfoot><tr style='background:#000080; color:#FFF; font-weight:bold;'><td colspan='3' style='text-align:right;'>TOTAUX GLOBAUX :</td>"
+            + "<td style='text-align:center;'>" + f"{total_heures_global:g} h" + "</td><td colspan='4' style='text-align:right;'>TOTAL GÉNÉRAL NET :</td>"
+            + "<td style='text-align:right;'>" + format_fcfa(total_net_global) + " FCFA</td><td></td></tr></tfoot></table></div></body></html>"
         )
         components.html(html_content, height=620, scrolling=True)
     except Exception as e:
