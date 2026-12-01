@@ -7,7 +7,7 @@ import streamlit as st
 from werkzeug.security import generate_password_hash
 from database.audit import log_action_erp
 from database.db_config import SessionLocal
-from database.models import Classe, Eleve, Paiement, User
+from database.models import Classe, Eleve, Paiement, School, User
 
 
 def generer_lien_whatsapp(telephone, nom_parent, nom_eleve, username, password_clair):
@@ -49,9 +49,17 @@ def afficher_eleves(niveau_actif="Collège"):
 
     db = SessionLocal()
     try:
-        tab_liste, tab_ajout, tab_regul = st.tabs(
-            ["📋 Liste des Élèves", "➕ Inscrire un Élève", "🧾 Régularisation des Reçus (Souches Papier)"]
-        )
+        target_school_id = school_id
+        if is_super_admin and not target_school_id:
+            ecole_defaut = db.query(School).first()
+            target_school_id = ecole_defaut.id if ecole_defaut else 1
+        ecole_active_id = school_id if school_id else target_school_id
+
+        tab_liste, tab_ajout, tab_regul = st.tabs([
+            "📋 Liste des Élèves",
+            "➕ Inscrire un Élève",
+            "🧾 Régularisation des Reçus (Souches Papier)",
+        ])
 
         # --- REQUÊTE COMMUNE AVEC ISOLATION MULTI-TENANT ---
         query = (
@@ -60,8 +68,8 @@ def afficher_eleves(niveau_actif="Collège"):
             .filter(Classe.cycle == niveau_actif, Eleve.deleted_at.is_(None))
         )
 
-        if not is_super_admin and school_id:
-            query = query.filter(Eleve.school_id == school_id)
+        if not is_super_admin and ecole_active_id:
+            query = query.filter(Eleve.school_id == ecole_active_id)
 
         eleves = query.order_by(Eleve.nom).all()
 
@@ -70,8 +78,12 @@ def afficher_eleves(niveau_actif="Collège"):
 
             if eleves:
                 total_eleves = len(eleves)
-                garcons = sum(1 for e in eleves if getattr(e, "sexe", "").lower() in ["masculin", "m", "garçon"])
-                filles = sum(1 for e in eleves if getattr(e, "sexe", "").lower() in ["féminin", "f", "fille"])
+                garcons = sum(
+                    1 for e in eleves if getattr(e, "sexe", "").lower() in ["masculin", "m", "garçon"]
+                )
+                filles = sum(
+                    1 for e in eleves if getattr(e, "sexe", "").lower() in ["féminin", "f", "fille"]
+                )
 
                 kpi1, kpi2, kpi3 = st.columns(3)
                 with kpi1:
@@ -115,20 +127,25 @@ def afficher_eleves(niveau_actif="Collège"):
                         if st.button("✏️", key=f"edit_eleve_{e.id}", help="Modifier cet élève"):
                             st.session_state[f"editing_eleve_{e.id}"] = True
                     with btn_col2:
-                        if st.button("🗑️", key=f"del_eleve_{e.id}", help="Archiver (Soft Delete) cet élève"):
+                        if st.button(
+                            "🗑️", key=f"del_eleve_{e.id}", help="Archiver (Soft Delete) cet élève"
+                        ):
                             st.session_state[f"deleting_eleve_{e.id}"] = True
 
-                    # Gestion du Soft Delete
                     if st.session_state.get(f"deleting_eleve_{e.id}", False):
-                        st.warning(f"Voulez-vous vraiment archiver l'élève **{e.nom} {e.prenom}** ?")
+                        st.warning(
+                            f"Voulez-vous vraiment archiver l'élève **{e.nom} {e.prenom}** ?"
+                        )
                         c_del1, c_del2 = st.columns(2)
                         with c_del1:
-                            if st.button("Confirmer l'archivage", key=f"conf_del_el_{e.id}", type="primary"):
+                            if st.button(
+                                "Confirmer l'archivage", key=f"conf_del_el_{e.id}", type="primary"
+                            ):
                                 e.deleted_at = datetime.now()
                                 db.commit()
 
                                 log_action_erp(
-                                    school_id=school_id,
+                                    school_id=ecole_active_id,
                                     username=username,
                                     module="Inscription Élèves",
                                     action=f"Archivage (Soft Delete) de l'élève {e.nom} {e.prenom} (Mat: {e.matricule})",
@@ -144,69 +161,95 @@ def afficher_eleves(niveau_actif="Collège"):
                                 st.session_state[f"deleting_eleve_{e.id}"] = False
                                 st.rerun()
 
-                    # Gestion de la modification
                     if st.session_state.get(f"editing_eleve_{e.id}", False):
                         with st.form(key=f"form_edit_eleve_{e.id}"):
                             st.markdown(f"**Modifier l'élève : {e.nom} {e.prenom}**")
 
-                            classes_dispo = (
+                            classes_dispo_edit = (
                                 db.query(Classe)
                                 .filter(
-                                    Classe.school_id == school_id,
+                                    Classe.school_id == ecole_active_id,
                                     Classe.cycle == niveau_actif,
                                     Classe.deleted_at.is_(None),
                                 )
                                 .all()
                             )
-                            options_classes = {cl.libelle: cl.id for cl in classes_dispo}
+                            options_classes_edit = {cl.libelle: cl.id for cl in classes_dispo_edit}
                             current_classe_name = (
-                                e.classe.libelle if e.classe and e.classe.libelle in options_classes
-                                else list(options_classes.keys())[0] if options_classes else ""
+                                e.classe.libelle
+                                if e.classe and e.classe.libelle in options_classes_edit
+                                else list(options_classes_edit.keys())[0]
+                                if options_classes_edit
+                                else ""
                             )
 
                             new_matricule = st.text_input("Matricule", value=e.matricule or "")
                             new_nom = st.text_input("Nom", value=e.nom or "")
                             new_prenom = st.text_input("Prénom", value=e.prenom or "")
-                            new_tuteur = st.text_input("Téléphone Parent / Tuteur (WhatsApp)", value=e.tuteur or "")
+                            new_tuteur = st.text_input(
+                                "Téléphone Parent / Tuteur (WhatsApp)", value=e.tuteur or ""
+                            )
 
                             sexes = ["Masculin", "Féminin"]
                             idx_sexe = sexes.index(e.sexe) if e.sexe in sexes else 0
                             new_sexe = st.selectbox("Sexe", sexes, index=idx_sexe)
 
-                            class_names = list(options_classes.keys())
-                            idx_cls = class_names.index(current_classe_name) if current_classe_name in class_names else 0
+                            class_names = list(options_classes_edit.keys())
+                            idx_cls = (
+                                class_names.index(current_classe_name)
+                                if current_classe_name in class_names
+                                else 0
+                            )
                             new_classe_nom = st.selectbox("Classe", class_names, index=idx_cls)
 
-                            types_red = ["Aucune", "Bourse scolaire", "Cas social", "Enfant d'enseignant", "Autre"]
-                            idx_red = types_red.index(e.type_reduction) if e.type_reduction in types_red else 0
+                            types_red = [
+                                "Aucune",
+                                "Bourse scolaire",
+                                "Cas social",
+                                "Enfant d'enseignant",
+                                "Autre",
+                            ]
+                            idx_red = (
+                                types_red.index(e.type_reduction)
+                                if e.type_reduction in types_red
+                                else 0
+                            )
                             new_type_red = st.selectbox("Type de réduction", types_red, index=idx_red)
 
                             new_montant_red = st.number_input(
-                                "Montant de la réduction (FCFA)", value=float(e.montant_reduction or 0.0), step=5000.0
+                                "Montant de la réduction (FCFA)",
+                                value=float(e.montant_reduction or 0.0),
+                                step=5000.0,
                             )
 
-                            sub_edit = st.form_submit_button("Enregistrer les modifications", type="primary")
+                            sub_edit = st.form_submit_button(
+                                "Enregistrer les modifications", type="primary"
+                            )
                             canc_edit = st.form_submit_button("Annuler")
 
                             if sub_edit:
                                 if not new_nom or not new_prenom or not new_matricule:
                                     st.error("Le nom, le prénom et le matricule sont obligatoires.")
                                 else:
-                                    ancienne_valeurs = f"Nom: {e.nom}, Prénom: {e.prenom}, Mat: {e.matricule}"
+                                    ancienne_valeurs = (
+                                        f"Nom: {e.nom}, Prénom: {e.prenom}, Mat: {e.matricule}"
+                                    )
 
                                     e.matricule = new_matricule.strip()
                                     e.nom = new_nom.upper().strip()
                                     e.prenom = new_prenom.strip()
                                     e.tuteur = new_tuteur.strip() if new_tuteur else None
                                     e.sexe = new_sexe
-                                    e.classe_id = options_classes[new_classe_nom]
+                                    e.classe_id = options_classes_edit[new_classe_nom]
                                     e.type_reduction = new_type_red
                                     e.montant_reduction = new_montant_red
                                     db.commit()
 
-                                    nouvelles_valeurs = f"Nom: {e.nom}, Prénom: {e.prenom}, Mat: {e.matricule}"
+                                    nouvelles_valeurs = (
+                                        f"Nom: {e.nom}, Prénom: {e.prenom}, Mat: {e.matricule}"
+                                    )
                                     log_action_erp(
-                                        school_id=school_id,
+                                        school_id=ecole_active_id,
                                         username=username,
                                         module="Inscription Élèves",
                                         action=f"Modification des informations de l'élève ID {e.id}",
@@ -215,7 +258,9 @@ def afficher_eleves(niveau_actif="Collège"):
                                         valeur_apres=nouvelles_valeurs,
                                     )
 
-                                    st.success("Informations de l'élève modifiées et tracées avec succès !")
+                                    st.success(
+                                        "Informations de l'élève modifiées et tracées avec succès !"
+                                    )
                                     st.session_state[f"editing_eleve_{e.id}"] = False
                                     st.rerun()
                             if canc_edit:
@@ -232,7 +277,7 @@ def afficher_eleves(niveau_actif="Collège"):
             classes_dispo = (
                 db.query(Classe)
                 .filter(
-                    Classe.school_id == school_id,
+                    Classe.school_id == ecole_active_id,
                     Classe.cycle == niveau_actif,
                     Classe.deleted_at.is_(None),
                 )
@@ -240,11 +285,34 @@ def afficher_eleves(niveau_actif="Collège"):
             )
 
             if not classes_dispo:
-                st.warning(f"⚠️ Veuillez d'abord créer des classes pour le cycle **{niveau_actif}**.")
+                st.warning(
+                    f"⚠️ Veuillez d'abord créer des classes pour le cycle **{niveau_actif}**."
+                )
                 return
 
             dict_classes = {c.libelle: c for c in classes_dispo}
             options_classes = list(dict_classes.keys())
+
+            # Sélecteur de classe et grille tarifaire HORS du formulaire pour mise à jour instantanée
+            classe_choisie_nom = st.selectbox(
+                "Sélectionner la classe *",
+                options_classes,
+                key=f"select_classe_inscription_{niveau_actif}",
+            )
+            classe_obj_selectionnee = dict_classes.get(classe_choisie_nom)
+
+            if classe_obj_selectionnee:
+                scol_ref = f"{float(classe_obj_selectionnee.frais_scolarite or 0.0):,.0f}".replace(",", " ")
+                insc_ref = f"{float(classe_obj_selectionnee.frais_inscription or 0.0):,.0f}".replace(",", " ")
+                coges_ref = f"{float(getattr(classe_obj_selectionnee, 'frais_coges', 0.0) or 0.0):,.0f}".replace(",", " ")
+                trans_ref = f"{float(classe_obj_selectionnee.frais_transport or 0.0):,.0f}".replace(",", " ")
+                cant_ref = f"{float(classe_obj_selectionnee.frais_cantine or 0.0):,.0f}".replace(",", " ")
+
+                st.info(
+                    f"📌 **Grille tarifaire officielle ({classe_choisie_nom})** :\n"
+                    f"- Scolarité : **{scol_ref} F** | Inscription : **{insc_ref} F** | COGES : **{coges_ref} F**\n"
+                    f"- Transport : **{trans_ref} F** | Cantine : **{cant_ref} F**"
+                )
 
             with st.form("form_inscription_eleve"):
                 st.markdown("#### 1. Informations de l'élève")
@@ -252,43 +320,39 @@ def afficher_eleves(niveau_actif="Collège"):
                 with col1:
                     nom_e = st.text_input("Nom de l'élève *")
                     prenom_e = st.text_input("Prénom de l'élève *")
-                    classe_choisie_nom = st.selectbox("Sélectionner la classe *", options_classes)
                 with col2:
                     sexe_e = st.selectbox("Sexe", ["Masculin", "Féminin"])
                     matricule_e = st.text_input("Matricule de l'élève *")
-                    tuteur_e = st.text_input("Téléphone Parent (Format avec indicatif, ex: 22790000000) *")
 
-                # --- RAPPEL VISUEL DE LA GRILLE TARIFAIRE ---
-                classe_obj_selectionnee = dict_classes.get(classe_choisie_nom)
-                if classe_obj_selectionnee:
-                    scol_ref = f"{classe_obj_selectionnee.frais_scolarite:,.0f}".replace(",", " ")
-                    insc_ref = f"{classe_obj_selectionnee.frais_inscription:,.0f}".replace(",", " ")
-                    coges_ref = f"{getattr(classe_obj_selectionnee, 'frais_coges', 0.0):,.0f}".replace(",", " ")
-                    trans_ref = f"{classe_obj_selectionnee.frais_transport:,.0f}".replace(",", " ")
-                    cant_ref = f"{classe_obj_selectionnee.frais_cantine:,.0f}".replace(",", " ")
-
-                    st.info(
-                        f"📌 **Grille tarifaire officielle ({classe_choisie_nom})** :\n"
-                        f"- Scolarité : **{scol_ref} F** | Inscription : **{insc_ref} F** | COGES : **{coges_ref} F**\n"
-                        f"- Transport : **{trans_ref} F** | Cantine : **{cant_ref} F**"
-                    )
+                tuteur_e = st.text_input(
+                    "Téléphone Parent (Format avec indicatif, ex: 22790000000) *"
+                )
 
                 st.markdown("#### 2. Encaissement Initial (Acompte / 1ère tranche)")
-                st.caption("ℹ️ *Saisissez uniquement le montant payé AUJOURD'HUI. Le reliquat sera calculé automatiquement et pourra être payé plus tard dans le module **Encaissements**.*")
-                
-                # --- NORMES INTERNATIONALES : NUMÉRO DE REÇU & MODE DE RÈGLEMENT ---
+                st.caption(
+                    "ℹ️ *Saisissez uniquement le montant payé AUJOURD'HUI. Le reliquat sera calculé automatiquement et pourra être payé plus tard dans le module **Encaissements**.*"
+                )
+
                 col_r1, col_r2 = st.columns(2)
                 with col_r1:
                     defaut_recu = f"REC-{datetime.now().strftime('%Y%m%d%H%M%S')}"
                     numero_recu = st.text_input("Numéro de Reçu / Quittance *", value=defaut_recu)
                 with col_r2:
-                    mode_reglement = st.selectbox("Mode de règlement", ["Espèces", "Mobile Money", "Virement Bancaire", "Chèque"])
+                    mode_reglement = st.selectbox(
+                        "Mode de règlement",
+                        ["Espèces", "Mobile Money", "Virement Bancaire", "Chèque"],
+                    )
 
                 col_v1, col_v2, col_v3 = st.columns(3)
                 with col_v1:
                     versement_inscription = st.number_input(
-                        "Frais d'Inscription (Fixe)", min_value=0.0,
-                        value=float(classe_obj_selectionnee.frais_inscription or 0.0) if classe_obj_selectionnee else 0.0, step=1000.0
+                        "Frais d'Inscription (Fixe)",
+                        min_value=0.0,
+                        value=float(classe_obj_selectionnee.frais_inscription or 0.0)
+                        if classe_obj_selectionnee
+                        else 0.0,
+                        step=1000.0,
+                        key=f"insc_val_{classe_choisie_nom}",
                     )
                 with col_v2:
                     versement_scolarite = st.number_input(
@@ -296,39 +360,61 @@ def afficher_eleves(niveau_actif="Collège"):
                     )
                 with col_v3:
                     versement_autre = st.number_input(
-                        "Autres frais (Cantine/Transport/COGES)", min_value=0.0, value=0.0, step=5000.0
+                        "Autres frais (Cantine/Transport/COGES)",
+                        min_value=0.0,
+                        value=0.0,
+                        step=5000.0,
                     )
 
                 types_red = ["Aucune", "Bourse scolaire", "Cas social", "Enfant d'enseignant", "Autre"]
                 type_red_choice = st.selectbox("Type de réduction", types_red)
-                montant_red_val = st.number_input("Montant de la réduction (FCFA)", min_value=0.0, value=0.0, step=5000.0)
+                montant_red_val = st.number_input(
+                    "Montant de la réduction (FCFA)", min_value=0.0, value=0.0, step=5000.0
+                )
 
-                submit_inscription = st.form_submit_button("💾 Enregistrer l'inscription et générer le compte parent", type="primary")
+                submit_inscription = st.form_submit_button(
+                    "💾 Enregistrer l'inscription et générer le compte parent", type="primary"
+                )
 
                 if submit_inscription:
                     if not nom_e or not prenom_e or not matricule_e or not tuteur_e or not numero_recu:
-                        st.error("Veuillez remplir tous les champs obligatoires (*), y compris le numéro de reçu.")
+                        st.error(
+                            "Veuillez remplir tous les champs obligatoires (*), y compris le numéro de reçu."
+                        )
+                    elif not classe_obj_selectionnee:
+                        st.error("Veuillez sélectionner une classe valide.")
                     else:
-                        existing = db.query(Eleve).filter(Eleve.matricule == matricule_e.strip(), Eleve.school_id == school_id).first()
+                        existing = (
+                            db.query(Eleve)
+                            .filter(
+                                Eleve.matricule == matricule_e.strip(),
+                                Eleve.school_id == ecole_active_id,
+                            )
+                            .first()
+                        )
                         if existing:
-                            st.error(f"Un élève avec le matricule {matricule_e} existe déjà dans cet établissement.")
+                            st.error(
+                                f"Un élève avec le matricule {matricule_e} existe déjà dans cet établissement."
+                            )
                         else:
                             username_parent = f"parent_{matricule_e.strip().lower()}"
-                            password_clair = "".join(random.choices(string.ascii_letters + string.digits, k=8))
+                            password_clair = "".join(
+                                random.choices(string.ascii_letters + string.digits, k=8)
+                            )
                             hashed_pw = generate_password_hash(password_clair)
 
                             parent_user = User(
-                                school_id=school_id,
+                                school_id=ecole_active_id,
                                 username=username_parent,
                                 password=hashed_pw,
                                 role="parent",
-                                changer_mdp_requis=True
+                                changer_mdp_requis=True,
                             )
                             db.add(parent_user)
                             db.flush()
 
                             nouvel_eleve = Eleve(
-                                school_id=school_id,
+                                school_id=ecole_active_id,
                                 nom=nom_e.upper().strip(),
                                 prenom=prenom_e.strip(),
                                 matricule=matricule_e.strip(),
@@ -337,7 +423,7 @@ def afficher_eleves(niveau_actif="Collège"):
                                 tuteur=tuteur_e.strip(),
                                 type_reduction=type_red_choice,
                                 montant_reduction=montant_red_val,
-                                parent_id=parent_user.id
+                                parent_id=parent_user.id,
                             )
                             db.add(nouvel_eleve)
                             db.flush()
@@ -345,7 +431,7 @@ def afficher_eleves(niveau_actif="Collège"):
                             total_paye = versement_inscription + versement_scolarite + versement_autre
                             if total_paye > 0:
                                 paiement = Paiement(
-                                    school_id=school_id,
+                                    school_id=ecole_active_id,
                                     reference_recu=numero_recu.strip(),
                                     eleve_id=nouvel_eleve.id,
                                     montant=total_paye,
@@ -353,31 +439,44 @@ def afficher_eleves(niveau_actif="Collège"):
                                     motif="Inscription et 1ère tranche",
                                     nom_payeur=tuteur_e.strip(),
                                     agent_caisse=username,
-                                    date_paiement=datetime.now()
+                                    date_paiement=datetime.now(),
                                 )
                                 db.add(paiement)
 
                             db.commit()
 
                             log_action_erp(
-                                school_id=school_id,
+                                school_id=ecole_active_id,
                                 username=username,
                                 module="Inscription Élèves",
                                 action=f"Inscription de l'élève {nouvel_eleve.nom} {nouvel_eleve.prenom} (Mat: {nouvel_eleve.matricule}) avec reçu {numero_recu}",
-                                statut="Succès"
+                                statut="Succès",
                             )
 
-                            st.success("Élève inscrit avec succès, compte parent généré et reçu enregistré !")
-                            
-                            lien_wa = generer_lien_whatsapp(tuteur_e, "Parent", f"{nouvel_eleve.prenom} {nouvel_eleve.nom}", username_parent, password_clair)
-                            st.markdown(f"📱 [Envoyer les identifiants par WhatsApp]({lien_wa})", unsafe_allow_html=True)
+                            st.success(
+                                "Élève inscrit avec succès, compte parent généré et reçu enregistré !"
+                            )
+
+                            lien_wa = generer_lien_whatsapp(
+                                tuteur_e,
+                                "Parent",
+                                f"{nouvel_eleve.prenom} {nouvel_eleve.nom}",
+                                username_parent,
+                                password_clair,
+                            )
+                            st.markdown(
+                                f"📱 [Envoyer les identifiants par WhatsApp]({lien_wa})",
+                                unsafe_allow_html=True,
+                            )
 
         # ==========================================
         # ONGLET 3 : REPORT DES SOUCHES PAPIER (Manuel)
         # ==========================================
         with tab_regul:
             st.markdown("### 🧾 Report Manuel des Souches Papier (Reçus du Comptable)")
-            st.markdown("Sélectionnez un élève pour lui attribuer ou corriger le numéro de quittance conformément au carnet à souches papier.")
+            st.markdown(
+                "Sélectionnez un élève pour lui attribuer ou corriger le numéro de quittance conformément au carnet à souches papier."
+            )
             st.markdown("---")
 
             list_tous_eleves = query.order_by(Eleve.nom).all()
@@ -391,16 +490,24 @@ def afficher_eleves(niveau_actif="Collège"):
                         eleve_selectionne = st.selectbox(
                             "Sélectionner l'élève (Matricule - Nom & Prénom)",
                             options=list_tous_eleves,
-                            format_func=lambda el: f"{el.matricule} - {el.nom} {el.prenom} ({el.classe.libelle if el.classe else 'Sans classe'})"
+                            format_func=lambda el: f"{el.matricule} - {el.nom} {el.prenom} ({el.classe.libelle if el.classe else 'Sans classe'})",
                         )
                     with col_s2:
-                        paiement_existant = db.query(Paiement).filter(Paiement.eleve_id == eleve_selectionne.id).first()
-                        recu_actuel_val = paiement_existant.reference_recu if paiement_existant and paiement_existant.reference_recu else ""
-                        
+                        paiement_existant = (
+                            db.query(Paiement)
+                            .filter(Paiement.eleve_id == eleve_selectionne.id)
+                            .first()
+                        )
+                        recu_actuel_val = (
+                            paiement_existant.reference_recu
+                            if paiement_existant and paiement_existant.reference_recu
+                            else ""
+                        )
+
                         saisie_souche_papier = st.text_input(
                             "Numéro de reçu du carnet papier *",
                             value=recu_actuel_val,
-                            placeholder="Ex: N° 04521 ou REC-2026-001"
+                            placeholder="Ex: N° 04521 ou REC-2026-001",
                         )
 
                     col_montant_1, col_montant_2 = st.columns(2)
@@ -409,16 +516,18 @@ def afficher_eleves(niveau_actif="Collège"):
                             "Montant initial versé (FCFA)",
                             min_value=0.0,
                             value=float(paiement_existant.montant) if paiement_existant else 0.0,
-                            step=5000.0
+                            step=5000.0,
                         )
                     with col_montant_2:
                         mode_saisi = st.selectbox(
                             "Mode de règlement d'origine",
                             ["Espèces", "Mobile Money", "Virement Bancaire", "Chèque"],
-                            index=0
+                            index=0,
                         )
 
-                    btn_enregistrer_souche = st.form_submit_button("💾 Enregistrer la quittance papier", type="primary")
+                    btn_enregistrer_souche = st.form_submit_button(
+                        "💾 Enregistrer la quittance papier", type="primary"
+                    )
 
                     if btn_enregistrer_souche:
                         if not saisie_souche_papier.strip():
@@ -431,32 +540,34 @@ def afficher_eleves(niveau_actif="Collège"):
                                 db.commit()
                             else:
                                 nouveau_paiement_papier = Paiement(
-                                    school_id=school_id,
+                                    school_id=ecole_active_id,
                                     reference_recu=saisie_souche_papier.strip(),
                                     eleve_id=eleve_selectionne.id,
                                     montant=montant_saisi,
                                     mode_reglement=mode_saisi,
                                     motif="Report souche papier (Inscription)",
                                     agent_caisse=username,
-                                    date_paiement=datetime.now()
+                                    date_paiement=datetime.now(),
                                 )
                                 db.add(nouveau_paiement_papier)
                                 db.commit()
 
                             log_action_erp(
-                                school_id=school_id,
+                                school_id=ecole_active_id,
                                 username=username,
                                 module="Finances / Souches Papier",
                                 action=f"Report manuel de la souche papier {saisie_souche_papier.strip()} pour l'élève {eleve_selectionne.nom} {eleve_selectionne.prenom}",
-                                statut="Succès"
+                                statut="Succès",
                             )
 
-                            st.success(f"✅ Le numéro de quittance **{saisie_souche_papier.strip()}** a été associé avec succès à l'élève **{eleve_selectionne.nom} {eleve_selectionne.prenom}** !")
+                            st.success(
+                                f"✅ Le numéro de quittance **{saisie_souche_papier.strip()}** a été associé avec succès à l'élève **{eleve_selectionne.nom} {eleve_selectionne.prenom}** !"
+                            )
                             st.rerun()
 
                 st.markdown("---")
                 st.markdown("#### 📋 Récapitulatif global des quittances enregistrées")
-                
+
                 data_recap = []
                 for el in list_tous_eleves:
                     p_el = db.query(Paiement).filter(Paiement.eleve_id == el.id).first()
@@ -465,10 +576,14 @@ def afficher_eleves(niveau_actif="Collège"):
                         "Élève": f"{el.nom} {el.prenom}",
                         "Classe": el.classe.libelle if el.classe else "N/D",
                         "Montant Payé": f"{float(p_el.montant):,.0f} FCFA" if p_el else "0 FCFA",
-                        "N° de Reçu (Souche Papier)": p_el.reference_recu if p_el and p_el.reference_recu else "❌ Manquant",
-                        "Mode": p_el.mode_reglement if p_el and hasattr(p_el, "mode_reglement") else "N/D"
+                        "N° de Reçu (Souche Papier)": p_el.reference_recu
+                        if p_el and p_el.reference_recu
+                        else "❌ Manquant",
+                        "Mode": p_el.mode_reglement
+                        if p_el and hasattr(p_el, "mode_reglement")
+                        else "N/D",
                     })
-                
+
                 df_recap = pd.DataFrame(data_recap)
                 st.dataframe(df_recap, use_container_width=True, hide_index=True)
 
