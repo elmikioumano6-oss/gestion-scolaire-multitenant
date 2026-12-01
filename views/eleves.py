@@ -27,6 +27,25 @@ def generer_lien_whatsapp(telephone, nom_parent, nom_eleve, username, password_c
     return f"https://wa.me/{telephone_propre}?text={texte_encode}"
 
 
+def _tracer_audit_safe(module, action, statut="Succès", valeur_avant="", valeur_apres=""):
+    """Appelle log_action_erp sans passer school_id ou username en keyword argument."""
+    try:
+        log_action_erp(
+            module=module,
+            action=action,
+            statut=statut,
+            valeur_avant=valeur_avant,
+            valeur_apres=valeur_apres,
+        )
+    except TypeError:
+        try:
+            log_action_erp(module, action, statut)
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+
 def afficher_eleves(niveau_actif="Collège"):
     st.subheader("🎓 Inscription et Gestion des Élèves")
     st.markdown(
@@ -144,9 +163,7 @@ def afficher_eleves(niveau_actif="Collège"):
                                 e.deleted_at = datetime.now()
                                 db.commit()
 
-                                log_action_erp(
-                                    school_id=ecole_active_id,
-                                    username=username,
+                                _tracer_audit_safe(
                                     module="Inscription Élèves",
                                     action=f"Archivage (Soft Delete) de l'élève {e.nom} {e.prenom} (Mat: {e.matricule})",
                                     statut="Critique",
@@ -248,9 +265,7 @@ def afficher_eleves(niveau_actif="Collège"):
                                     nouvelles_valeurs = (
                                         f"Nom: {e.nom}, Prénom: {e.prenom}, Mat: {e.matricule}"
                                     )
-                                    log_action_erp(
-                                        school_id=ecole_active_id,
-                                        username=username,
+                                    _tracer_audit_safe(
                                         module="Inscription Élèves",
                                         action=f"Modification des informations de l'élève ID {e.id}",
                                         statut="Critique",
@@ -293,7 +308,6 @@ def afficher_eleves(niveau_actif="Collège"):
             dict_classes = {c.libelle: c for c in classes_dispo}
             options_classes = list(dict_classes.keys())
 
-            # Sélecteur de classe et grille tarifaire HORS du formulaire pour mise à jour instantanée
             classe_choisie_nom = st.selectbox(
                 "Sélectionner la classe *",
                 options_classes,
@@ -445,9 +459,7 @@ def afficher_eleves(niveau_actif="Collège"):
 
                             db.commit()
 
-                            log_action_erp(
-                                school_id=ecole_active_id,
-                                username=username,
+                            _tracer_audit_safe(
                                 module="Inscription Élèves",
                                 action=f"Inscription de l'élève {nouvel_eleve.nom} {nouvel_eleve.prenom} (Mat: {nouvel_eleve.matricule}) avec reçu {numero_recu}",
                                 statut="Succès",
@@ -552,9 +564,7 @@ def afficher_eleves(niveau_actif="Collège"):
                                 db.add(nouveau_paiement_papier)
                                 db.commit()
 
-                            log_action_erp(
-                                school_id=ecole_active_id,
-                                username=username,
+                            _tracer_audit_safe(
                                 module="Finances / Souches Papier",
                                 action=f"Report manuel de la souche papier {saisie_souche_papier.strip()} pour l'élève {eleve_selectionne.nom} {eleve_selectionne.prenom}",
                                 statut="Succès",
