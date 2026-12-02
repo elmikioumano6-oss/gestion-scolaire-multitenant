@@ -95,13 +95,48 @@ def afficher_eleves(niveau_actif="Collège"):
         with tab_liste:
             st.markdown(f"### Effectifs Enregistrés — Établissement ({niveau_actif})")
 
-            if eleves:
-                total_eleves = len(eleves)
+            classes_filtre_db = (
+                db.query(Classe)
+                .filter(
+                    Classe.school_id == ecole_active_id,
+                    Classe.cycle == niveau_actif,
+                    Classe.deleted_at.is_(None),
+                )
+                .order_by(Classe.libelle)
+                .all()
+            )
+            options_filtre_classe = ["Toutes les classes"] + [
+                c.libelle.strip() for c in classes_filtre_db if c.libelle
+            ]
+
+            col_filt1, col_filt2 = st.columns([2, 2])
+            with col_filt1:
+                classe_filtre_choisie = st.selectbox(
+                    "Filtrer par classe",
+                    options=options_filtre_classe,
+                    key=f"filtre_classe_liste_{niveau_actif}",
+                )
+
+            if classe_filtre_choisie != "Toutes les classes":
+                eleves_affiches = [
+                    e
+                    for e in eleves
+                    if e.classe and (e.classe.libelle or "").strip() == classe_filtre_choisie
+                ]
+            else:
+                eleves_affiches = eleves
+
+            if eleves_affiches:
+                total_eleves = len(eleves_affiches)
                 garcons = sum(
-                    1 for e in eleves if getattr(e, "sexe", "").lower() in ["masculin", "m", "garçon"]
+                    1
+                    for e in eleves_affiches
+                    if getattr(e, "sexe", "").lower() in ["masculin", "m", "garçon"]
                 )
                 filles = sum(
-                    1 for e in eleves if getattr(e, "sexe", "").lower() in ["féminin", "f", "fille"]
+                    1
+                    for e in eleves_affiches
+                    if getattr(e, "sexe", "").lower() in ["féminin", "f", "fille"]
                 )
 
                 kpi1, kpi2, kpi3 = st.columns(3)
@@ -114,174 +149,207 @@ def afficher_eleves(niveau_actif="Collège"):
 
                 st.markdown("---")
 
-            if not eleves:
-                st.info(f"Aucun élève inscrit pour le cycle **{niveau_actif}**.")
+            if not eleves_affiches:
+                st.info(
+                    f"Aucun élève inscrit pour **{classe_filtre_choisie}** ({niveau_actif})."
+                )
             else:
-                cols = st.columns([1.3, 1.8, 1.8, 1.1, 1.8, 1.6, 1.4, 2])
-                cols[0].markdown("**Matricule**")
-                cols[1].markdown("**Nom**")
-                cols[2].markdown("**Prénom**")
-                cols[3].markdown("**Sexe**")
-                cols[4].markdown("**Classe**")
-                cols[5].markdown("**Tél Parent**")
-                cols[6].markdown("**Réduction**")
-                cols[7].markdown("**Actions**")
-                st.markdown("---")
+                groupes_par_classe = {}
+                for e in eleves_affiches:
+                    nom_cls = (
+                        e.classe.libelle.strip()
+                        if e.classe and e.classe.libelle
+                        else "Sans classe"
+                    )
+                    groupes_par_classe.setdefault(nom_cls, []).append(e)
 
-                for e in eleves:
-                    montant_red = getattr(e, "montant_reduction", 0.0) or 0.0
-                    red_str = f"{montant_red:,.0f}".replace(",", " ") if montant_red > 0 else "0"
+                for nom_cls, liste_cls in groupes_par_classe.items():
+                    st.markdown(f"#### 🏫 Classe : **{nom_cls}** ({len(liste_cls)} élève(s))")
 
-                    c = st.columns([1.3, 1.8, 1.8, 1.1, 1.8, 1.6, 1.4, 2])
-                    c[0].write(e.matricule or "N/D")
-                    c[1].write(e.nom)
-                    c[2].write(e.prenom)
-                    c[3].write(e.sexe or "N/D")
-                    c[4].write(e.classe.libelle if e.classe else "N/D")
-                    c[5].write(e.tuteur or "Non renseigné")
-                    c[6].write(f"{red_str} FCFA")
+                    cols = st.columns([1.3, 1.8, 1.8, 1.1, 1.8, 1.6, 1.4, 2])
+                    cols[0].markdown("**Matricule**")
+                    cols[1].markdown("**Nom**")
+                    cols[2].markdown("**Prénom**")
+                    cols[3].markdown("**Sexe**")
+                    cols[4].markdown("**Classe**")
+                    cols[5].markdown("**Tél Parent**")
+                    cols[6].markdown("**Réduction**")
+                    cols[7].markdown("**Actions**")
+                    st.markdown("---")
 
-                    btn_col1, btn_col2 = c[7].columns(2)
-                    with btn_col1:
-                        if st.button("✏️", key=f"edit_eleve_{e.id}", help="Modifier cet élève"):
-                            st.session_state[f"editing_eleve_{e.id}"] = True
-                    with btn_col2:
-                        if st.button(
-                            "🗑️", key=f"del_eleve_{e.id}", help="Archiver (Soft Delete) cet élève"
-                        ):
-                            st.session_state[f"deleting_eleve_{e.id}"] = True
-
-                    if st.session_state.get(f"deleting_eleve_{e.id}", False):
-                        st.warning(
-                            f"Voulez-vous vraiment archiver l'élève **{e.nom} {e.prenom}** ?"
+                    for e in liste_cls:
+                        montant_red = getattr(e, "montant_reduction", 0.0) or 0.0
+                        red_str = (
+                            f"{montant_red:,.0f}".replace(",", " ") if montant_red > 0 else "0"
                         )
-                        c_del1, c_del2 = st.columns(2)
-                        with c_del1:
+
+                        c = st.columns([1.3, 1.8, 1.8, 1.1, 1.8, 1.6, 1.4, 2])
+                        c[0].write(e.matricule or "N/D")
+                        c[1].write(e.nom)
+                        c[2].write(e.prenom)
+                        c[3].write(e.sexe or "N/D")
+                        c[4].write(e.classe.libelle if e.classe else "N/D")
+                        c[5].write(e.tuteur or "Non renseigné")
+                        c[6].write(f"{red_str} FCFA")
+
+                        btn_col1, btn_col2 = c[7].columns(2)
+                        with btn_col1:
                             if st.button(
-                                "Confirmer l'archivage", key=f"conf_del_el_{e.id}", type="primary"
+                                "✏️", key=f"edit_eleve_{e.id}", help="Modifier cet élève"
                             ):
-                                e.deleted_at = datetime.now()
-                                db.commit()
+                                st.session_state[f"editing_eleve_{e.id}"] = True
+                        with btn_col2:
+                            if st.button(
+                                "🗑️",
+                                key=f"del_eleve_{e.id}",
+                                help="Archiver (Soft Delete) cet élève",
+                            ):
+                                st.session_state[f"deleting_eleve_{e.id}"] = True
 
-                                _tracer_audit_safe(
-                                    module="Inscription Élèves",
-                                    action=f"Archivage (Soft Delete) de l'élève {e.nom} {e.prenom} (Mat: {e.matricule})",
-                                    statut="Critique",
-                                    valeur_avant="Actif",
-                                    valeur_apres="Archivé / Supprimé logiquement",
-                                )
-                                st.success("Élève archivé avec succès !")
-                                st.session_state[f"deleting_eleve_{e.id}"] = False
-                                st.rerun()
-                        with c_del2:
-                            if st.button("Annuler", key=f"canc_del_el_{e.id}"):
-                                st.session_state[f"deleting_eleve_{e.id}"] = False
-                                st.rerun()
-
-                    if st.session_state.get(f"editing_eleve_{e.id}", False):
-                        with st.form(key=f"form_edit_eleve_{e.id}"):
-                            st.markdown(f"**Modifier l'élève : {e.nom} {e.prenom}**")
-
-                            classes_dispo_edit = (
-                                db.query(Classe)
-                                .filter(
-                                    Classe.school_id == ecole_active_id,
-                                    Classe.cycle == niveau_actif,
-                                    Classe.deleted_at.is_(None),
-                                )
-                                .all()
+                        if st.session_state.get(f"deleting_eleve_{e.id}", False):
+                            st.warning(
+                                f"Voulez-vous vraiment archiver l'élève **{e.nom} {e.prenom}** ?"
                             )
-                            options_classes_edit = {cl.libelle: cl.id for cl in classes_dispo_edit}
-                            current_classe_name = (
-                                e.classe.libelle
-                                if e.classe and e.classe.libelle in options_classes_edit
-                                else list(options_classes_edit.keys())[0]
-                                if options_classes_edit
-                                else ""
-                            )
-
-                            new_matricule = st.text_input("Matricule", value=e.matricule or "")
-                            new_nom = st.text_input("Nom", value=e.nom or "")
-                            new_prenom = st.text_input("Prénom", value=e.prenom or "")
-                            new_tuteur = st.text_input(
-                                "Téléphone Parent / Tuteur (WhatsApp)", value=e.tuteur or ""
-                            )
-
-                            sexes = ["Masculin", "Féminin"]
-                            idx_sexe = sexes.index(e.sexe) if e.sexe in sexes else 0
-                            new_sexe = st.selectbox("Sexe", sexes, index=idx_sexe)
-
-                            class_names = list(options_classes_edit.keys())
-                            idx_cls = (
-                                class_names.index(current_classe_name)
-                                if current_classe_name in class_names
-                                else 0
-                            )
-                            new_classe_nom = st.selectbox("Classe", class_names, index=idx_cls)
-
-                            types_red = [
-                                "Aucune",
-                                "Bourse scolaire",
-                                "Cas social",
-                                "Enfant d'enseignant",
-                                "Autre",
-                            ]
-                            idx_red = (
-                                types_red.index(e.type_reduction)
-                                if e.type_reduction in types_red
-                                else 0
-                            )
-                            new_type_red = st.selectbox("Type de réduction", types_red, index=idx_red)
-
-                            new_montant_red = st.number_input(
-                                "Montant de la réduction (FCFA)",
-                                value=float(e.montant_reduction or 0.0),
-                                step=5000.0,
-                            )
-
-                            sub_edit = st.form_submit_button(
-                                "Enregistrer les modifications", type="primary"
-                            )
-                            canc_edit = st.form_submit_button("Annuler")
-
-                            if sub_edit:
-                                if not new_nom or not new_prenom or not new_matricule:
-                                    st.error("Le nom, le prénom et le matricule sont obligatoires.")
-                                else:
-                                    ancienne_valeurs = (
-                                        f"Nom: {e.nom}, Prénom: {e.prenom}, Mat: {e.matricule}"
-                                    )
-
-                                    e.matricule = new_matricule.strip()
-                                    e.nom = new_nom.upper().strip()
-                                    e.prenom = new_prenom.strip()
-                                    e.tuteur = new_tuteur.strip() if new_tuteur else None
-                                    e.sexe = new_sexe
-                                    e.classe_id = options_classes_edit[new_classe_nom]
-                                    e.type_reduction = new_type_red
-                                    e.montant_reduction = new_montant_red
+                            c_del1, c_del2 = st.columns(2)
+                            with c_del1:
+                                if st.button(
+                                    "Confirmer l'archivage",
+                                    key=f"conf_del_el_{e.id}",
+                                    type="primary",
+                                ):
+                                    e.deleted_at = datetime.now()
                                     db.commit()
 
-                                    nouvelles_valeurs = (
-                                        f"Nom: {e.nom}, Prénom: {e.prenom}, Mat: {e.matricule}"
-                                    )
                                     _tracer_audit_safe(
                                         module="Inscription Élèves",
-                                        action=f"Modification des informations de l'élève ID {e.id}",
+                                        action=f"Archivage (Soft Delete) de l'élève {e.nom} {e.prenom} (Mat: {e.matricule})",
                                         statut="Critique",
-                                        valeur_avant=ancienne_valeurs,
-                                        valeur_apres=nouvelles_valeurs,
+                                        valeur_avant="Actif",
+                                        valeur_apres="Archivé / Supprimé logiquement",
                                     )
+                                    st.success("Élève archivé avec succès !")
+                                    st.session_state[f"deleting_eleve_{e.id}"] = False
+                                    st.rerun()
+                            with c_del2:
+                                if st.button("Annuler", key=f"canc_del_el_{e.id}"):
+                                    st.session_state[f"deleting_eleve_{e.id}"] = False
+                                    st.rerun()
 
-                                    st.success(
-                                        "Informations de l'élève modifiées et tracées avec succès !"
+                        if st.session_state.get(f"editing_eleve_{e.id}", False):
+                            with st.form(key=f"form_edit_eleve_{e.id}"):
+                                st.markdown(f"**Modifier l'élève : {e.nom} {e.prenom}**")
+
+                                classes_dispo_edit = (
+                                    db.query(Classe)
+                                    .filter(
+                                        Classe.school_id == ecole_active_id,
+                                        Classe.cycle == niveau_actif,
+                                        Classe.deleted_at.is_(None),
                                     )
+                                    .all()
+                                )
+                                options_classes_edit = {
+                                    cl.libelle: cl.id for cl in classes_dispo_edit
+                                }
+                                current_classe_name = (
+                                    e.classe.libelle
+                                    if e.classe and e.classe.libelle in options_classes_edit
+                                    else list(options_classes_edit.keys())[0]
+                                    if options_classes_edit
+                                    else ""
+                                )
+
+                                new_matricule = st.text_input(
+                                    "Matricule", value=e.matricule or ""
+                                )
+                                new_nom = st.text_input("Nom", value=e.nom or "")
+                                new_prenom = st.text_input("Prénom", value=e.prenom or "")
+                                new_tuteur = st.text_input(
+                                    "Téléphone Parent / Tuteur (WhatsApp)",
+                                    value=e.tuteur or "",
+                                )
+
+                                sexes = ["Masculin", "Féminin"]
+                                idx_sexe = sexes.index(e.sexe) if e.sexe in sexes else 0
+                                new_sexe = st.selectbox("Sexe", sexes, index=idx_sexe)
+
+                                class_names = list(options_classes_edit.keys())
+                                idx_cls = (
+                                    class_names.index(current_classe_name)
+                                    if current_classe_name in class_names
+                                    else 0
+                                )
+                                new_classe_nom = st.selectbox(
+                                    "Classe", class_names, index=idx_cls
+                                )
+
+                                types_red = [
+                                    "Aucune",
+                                    "Bourse scolaire",
+                                    "Cas social",
+                                    "Enfant d'enseignant",
+                                    "Autre",
+                                ]
+                                idx_red = (
+                                    types_red.index(e.type_reduction)
+                                    if e.type_reduction in types_red
+                                    else 0
+                                )
+                                new_type_red = st.selectbox(
+                                    "Type de réduction", types_red, index=idx_red
+                                )
+
+                                new_montant_red = st.number_input(
+                                    "Montant de la réduction (FCFA)",
+                                    value=float(e.montant_reduction or 0.0),
+                                    step=5000.0,
+                                )
+
+                                sub_edit = st.form_submit_button(
+                                    "Enregistrer les modifications", type="primary"
+                                )
+                                canc_edit = st.form_submit_button("Annuler")
+
+                                if sub_edit:
+                                    if not new_nom or not new_prenom or not new_matricule:
+                                        st.error(
+                                            "Le nom, le prénom et le matricule sont obligatoires."
+                                        )
+                                    else:
+                                        ancienne_valeurs = (
+                                            f"Nom: {e.nom}, Prénom: {e.prenom}, Mat: {e.matricule}"
+                                        )
+
+                                        e.matricule = new_matricule.strip()
+                                        e.nom = new_nom.upper().strip()
+                                        e.prenom = new_prenom.strip()
+                                        e.tuteur = new_tuteur.strip() if new_tuteur else None
+                                        e.sexe = new_sexe
+                                        e.classe_id = options_classes_edit[new_classe_nom]
+                                        e.type_reduction = new_type_red
+                                        e.montant_reduction = new_montant_red
+                                        db.commit()
+
+                                        nouvelles_valeurs = (
+                                            f"Nom: {e.nom}, Prénom: {e.prenom}, Mat: {e.matricule}"
+                                        )
+                                        _tracer_audit_safe(
+                                            module="Inscription Élèves",
+                                            action=f"Modification des informations de l'élève ID {e.id}",
+                                            statut="Critique",
+                                            valeur_avant=ancienne_valeurs,
+                                            valeur_apres=nouvelles_valeurs,
+                                        )
+
+                                        st.success(
+                                            "Informations de l'élève modifiées et tracées avec succès !"
+                                        )
+                                        st.session_state[f"editing_eleve_{e.id}"] = False
+                                        st.rerun()
+                                if canc_edit:
                                     st.session_state[f"editing_eleve_{e.id}"] = False
                                     st.rerun()
-                            if canc_edit:
-                                st.session_state[f"editing_eleve_{e.id}"] = False
-                                st.rerun()
-                    st.markdown("---")
+                        st.markdown("---")
 
         # ==========================================
         # ONGLET 2 : INSCRIPTION, ACOMPTE & WHATSAPP
@@ -316,11 +384,23 @@ def afficher_eleves(niveau_actif="Collège"):
             classe_obj_selectionnee = dict_classes.get(classe_choisie_nom)
 
             if classe_obj_selectionnee:
-                scol_ref = f"{float(classe_obj_selectionnee.frais_scolarite or 0.0):,.0f}".replace(",", " ")
-                insc_ref = f"{float(classe_obj_selectionnee.frais_inscription or 0.0):,.0f}".replace(",", " ")
-                coges_ref = f"{float(getattr(classe_obj_selectionnee, 'frais_coges', 0.0) or 0.0):,.0f}".replace(",", " ")
-                trans_ref = f"{float(classe_obj_selectionnee.frais_transport or 0.0):,.0f}".replace(",", " ")
-                cant_ref = f"{float(classe_obj_selectionnee.frais_cantine or 0.0):,.0f}".replace(",", " ")
+                scol_ref = f"{float(classe_obj_selectionnee.frais_scolarite or 0.0):,.0f}".replace(
+                    ",", " "
+                )
+                insc_ref = f"{float(classe_obj_selectionnee.frais_inscription or 0.0):,.0f}".replace(
+                    ",", " "
+                )
+                coges_ref = (
+                    f"{float(getattr(classe_obj_selectionnee, 'frais_coges', 0.0) or 0.0):,.0f}".replace(
+                        ",", " "
+                    )
+                )
+                trans_ref = f"{float(classe_obj_selectionnee.frais_transport or 0.0):,.0f}".replace(
+                    ",", " "
+                )
+                cant_ref = f"{float(classe_obj_selectionnee.frais_cantine or 0.0):,.0f}".replace(
+                    ",", " "
+                )
 
                 st.info(
                     f"📌 **Grille tarifaire officielle ({classe_choisie_nom})** :\n"
