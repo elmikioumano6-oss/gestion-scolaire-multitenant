@@ -1,13 +1,15 @@
 from datetime import datetime
-import urllib.parse
-import string
 import random
-import pandas as pd
-import streamlit as st
-from werkzeug.security import generate_password_hash
+import string
+import unicodedata
+import urllib.parse
 from database.audit import log_action_erp
 from database.db_config import SessionLocal
 from database.models import Classe, Eleve, Paiement, School, User
+import pandas as pd
+from sqlalchemy.exc import IntegrityError
+import streamlit as st
+from werkzeug.security import generate_password_hash
 
 
 def generer_lien_whatsapp(telephone, nom_parent, nom_eleve, username, password_clair):
@@ -44,6 +46,58 @@ def _tracer_audit_safe(module, action, statut="Succès", valeur_avant="", valeur
             pass
     except Exception:
         pass
+
+
+def _normaliser_identite(texte):
+    if not texte:
+        return ""
+    nfkd = unicodedata.normalize("NFKD", str(texte))
+    sans_accent = "".join(c for c in nfkd if not unicodedata.combining(c))
+    return " ".join(sans_accent.lower().split())
+
+
+def verifier_doublon_eleve(db, ecole_active_id, matricule, nom, prenom, tuteur=None, classe_id=None):
+    """
+    Retourne (bloque, message) :
+    - bloque=True  : doublon certain (matricule, identifiant parent ou élève déjà inscrit) -> bloque.
+    - bloque=False avec message non vide : doublon probable (même nom + prénom) -> avertissement.
+    """
+    mat_clean = (matricule or "").strip().upper()
+    nom_norm = _normaliser_identite(nom)
+    prenom_norm = _normaliser_identite(prenom)
+    tuteur_clean = "".join(ch for ch in (tuteur or "") if ch.isdigit())
+
+    eleves_ecole = db.query(Eleve).filter(Eleve.school_id == ecole_active_id).all()
+
+    for el in eleves_ecole:
+        if (el.matricule or "").strip().upper() == mat_clean:
+            statut_el = "archivé" if getattr(el, "deleted_at", None) else "actif"
+            return (
+                True,
+                f"⛔ Le matricule **{mat_clean}** est déjà attribué à **{el.nom} {el.prenom}** ({statut_el}).",
+            )
+
+    for el in eleves_ecole:
+        if getattr(el, "deleted_at", None) is not None:
+            continue
+        el_nom = _normaliser_identite(el.nom)
+        el_prenom = _normaliser_identite(el.prenom)
+        el_tuteur = "".join(ch for ch in (el.tuteur or "") if ch.isdigit())
+
+        if el_nom == nom_norm and el_prenom == prenom_norm:
+            meme_classe = classe_id is not None and el.classe_id == classe_id
+            meme_tel = bool(tuteur_clean) and tuteur_clean == el_tuteur
+            if meme_classe or meme_tel:
+                return (
+                    True,
+                    f"⛔ L'élève **{el.nom} {el.prenom}** (Matricule : **{el.matricule}**) est déjà inscrit.",
+                )
+            return (
+                False,
+                f"⚠️ Attention : un élève portant le même nom et prénom (**{el.nom} {el.prenom}**, Mat. **{el.matricule}**) existe déjà dans l'établissement.",
+            )
+
+    return False, ""
 
 
 def afficher_eleves(niveau_actif="Collège"):
@@ -478,88 +532,95 @@ def afficher_eleves(niveau_actif="Collège"):
                     elif not classe_obj_selectionnee:
                         st.error("Veuillez sélectionner une classe valide.")
                     else:
-                        existing = (
-                            db.query(Eleve)
-                            .filter(
-                                Eleve.matricule == matricule_e.strip(),
-                                Eleve.school_id == ecole_active_id,
-                            )
-                            .first()
+                        bloque, msg_doublon = verifier_doublon_eleve(
+                            db=db,
+                            ecole_active_id=ecole_active_id,
+                            matricule=matricule_e,
+                            nom=nom_e,
+                            prenom=prenom_e,
+                            tuteur=tuteur_e,
+                            classe_id=classe_obj_selectionnee.id,
                         )
-                        if existing:
-                            st.error(
-                                f"Un élève avec le matricule {matricule_e} existe déjà dans cet établissement."
-                            )
+                        if bloque:
+                            st.error(msg_doublon)
                         else:
-                            username_parent = f"parent_{matricule_e.strip().lower()}"
-                            password_clair = "".join(
-                                random.choices(string.ascii_letters + string.digits, k=8)
-                            )
-                            hashed_pw = generate_password_hash(password_clair)
-
-                            parent_user = User(
-                                school_id=ecole_active_id,
-                                username=username_parent,
-                                password=hashed_pw,
-                                role="parent",
-                                changer_mdp_requis=True,
-                            )
-                            db.add(parent_user)
-                            db.flush()
-
-                            nouvel_eleve = Eleve(
-                                school_id=ecole_active_id,
-                                nom=nom_e.upper().strip(),
-                                prenom=prenom_e.strip(),
-                                matricule=matricule_e.strip(),
-                                sexe=sexe_e,
-                                classe_id=classe_obj_selectionnee.id,
-                                tuteur=tuteur_e.strip(),
-                                type_reduction=type_red_choice,
-                                montant_reduction=montant_red_val,
-                                parent_id=parent_user.id,
-                            )
-                            db.add(nouvel_eleve)
-                            db.flush()
-
-                            total_paye = versement_inscription + versement_scolarite + versement_autre
-                            if total_paye > 0:
-                                paiement = Paiement(
-                                    school_id=ecole_active_id,
-                                    reference_recu=numero_recu.strip(),
-                                    eleve_id=nouvel_eleve.id,
-                                    montant=total_paye,
-                                    mode_reglement=mode_reglement,
-                                    motif="Inscription et 1ère tranche",
-                                    nom_payeur=tuteur_e.strip(),
-                                    agent_caisse=username,
-                                    date_paiement=datetime.now(),
+                            if msg_doublon:
+                                st.warning(msg_doublon)
+                            try:
+                                username_parent = f"parent_{matricule_e.strip().lower()}"
+                                password_clair = "".join(
+                                    random.choices(string.ascii_letters + string.digits, k=8)
                                 )
-                                db.add(paiement)
+                                hashed_pw = generate_password_hash(password_clair)
 
-                            db.commit()
+                                parent_user = User(
+                                    school_id=ecole_active_id,
+                                    username=username_parent,
+                                    password=hashed_pw,
+                                    role="parent",
+                                    changer_mdp_requis=True,
+                                )
+                                db.add(parent_user)
+                                db.flush()
 
-                            _tracer_audit_safe(
-                                module="Inscription Élèves",
-                                action=f"Inscription de l'élève {nouvel_eleve.nom} {nouvel_eleve.prenom} (Mat: {nouvel_eleve.matricule}) avec reçu {numero_recu}",
-                                statut="Succès",
-                            )
+                                nouvel_eleve = Eleve(
+                                    school_id=ecole_active_id,
+                                    nom=nom_e.upper().strip(),
+                                    prenom=prenom_e.strip(),
+                                    matricule=matricule_e.strip(),
+                                    sexe=sexe_e,
+                                    classe_id=classe_obj_selectionnee.id,
+                                    tuteur=tuteur_e.strip(),
+                                    type_reduction=type_red_choice,
+                                    montant_reduction=montant_red_val,
+                                    parent_id=parent_user.id,
+                                )
+                                db.add(nouvel_eleve)
+                                db.flush()
 
-                            st.success(
-                                "Élève inscrit avec succès, compte parent généré et reçu enregistré !"
-                            )
+                                total_paye = versement_inscription + versement_scolarite + versement_autre
+                                if total_paye > 0:
+                                    paiement = Paiement(
+                                        school_id=ecole_active_id,
+                                        reference_recu=numero_recu.strip(),
+                                        eleve_id=nouvel_eleve.id,
+                                        montant=total_paye,
+                                        mode_reglement=mode_reglement,
+                                        motif="Inscription et 1ère tranche",
+                                        nom_payeur=tuteur_e.strip(),
+                                        agent_caisse=username,
+                                        date_paiement=datetime.now(),
+                                    )
+                                    db.add(paiement)
 
-                            lien_wa = generer_lien_whatsapp(
-                                tuteur_e,
-                                "Parent",
-                                f"{nouvel_eleve.prenom} {nouvel_eleve.nom}",
-                                username_parent,
-                                password_clair,
-                            )
-                            st.markdown(
-                                f"📱 [Envoyer les identifiants par WhatsApp]({lien_wa})",
-                                unsafe_allow_html=True,
-                            )
+                                db.commit()
+
+                                _tracer_audit_safe(
+                                    module="Inscription Élèves",
+                                    action=f"Inscription de l'élève {nouvel_eleve.nom} {nouvel_eleve.prenom} (Mat: {nouvel_eleve.matricule}) avec reçu {numero_recu}",
+                                    statut="Succès",
+                                )
+
+                                st.success(
+                                    "Élève inscrit avec succès, compte parent généré et reçu enregistré !"
+                                )
+
+                                lien_wa = generer_lien_whatsapp(
+                                    tuteur_e,
+                                    "Parent",
+                                    f"{nouvel_eleve.prenom} {nouvel_eleve.nom}",
+                                    username_parent,
+                                    password_clair,
+                                )
+                                st.markdown(
+                                    f"📱 [Envoyer les identifiants par WhatsApp]({lien_wa})",
+                                    unsafe_allow_html=True,
+                                )
+                            except IntegrityError:
+                                db.rollback()
+                                st.error(
+                                    "⛔ Doublon détecté en base de données (matricule ou identifiant déjà existant)."
+                                )
 
         # ==========================================
         # ONGLET 3 : REPORT DES SOUCHES PAPIER (Manuel)
@@ -675,7 +736,7 @@ def afficher_eleves(niveau_actif="Collège"):
                     })
 
                 df_recap = pd.DataFrame(data_recap)
-                st.dataframe(df_recap, use_container_width=True, hide_index=True)
+                st.dataframe(df_recap, width="stretch", hide_index=True)
 
     except Exception as e:
         db.rollback()

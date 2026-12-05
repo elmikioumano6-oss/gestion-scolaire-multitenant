@@ -1,8 +1,13 @@
 from datetime import datetime
+import hashlib
+import time
+import unicodedata
 from database.audit import log_action_erp
 from database.db_config import SessionLocal
 from database.models import CahierTexte, Classe, Depense, Enseignant, Matiere, School
 import pandas as pd
+from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 import streamlit as st
 
 MAPPING_MOIS = {
@@ -167,6 +172,157 @@ def depense_correspond_periode(dep, num_mois, annee_mois):
         if dt_obj is not None:
             return dt_obj.month == num_mois and dt_obj.year == annee_mois
     return False
+
+
+def _normaliser_texte_depense(texte):
+    if not texte:
+        return ""
+    nfkd = unicodedata.normalize("NFKD", str(texte))
+    sans_accent = "".join(c for c in nfkd if not unicodedata.combining(c))
+    return " ".join(sans_accent.lower().split())
+
+
+def verifier_doublon_depense(
+    db,
+    target_school_id,
+    reference_piece,
+    libelle,
+    montant,
+    date_dt,
+    verifier_meme_jour=True,
+    verifier_meme_mois_paie=False,
+    mois_paie_libelle="",
+):
+    """Vérifie si une dépense ou un paiement est déjà enregistré (référence ou doublon métier)."""
+    ref_norm = _normaliser_texte_depense(reference_piece)
+    lib_norm = _normaliser_texte_depense(libelle)
+    montant_val = round(float(montant or 0.0), 2)
+
+    if ref_norm:
+        existant_ref = (
+            db.query(Depense)
+            .filter(
+                Depense.school_id == target_school_id,
+                func.lower(func.trim(Depense.reference_piece)) == ref_norm,
+            )
+            .first()
+        )
+        if existant_ref:
+            return (
+                True,
+                f"⚠️ La référence de pièce **{reference_piece.strip()}** est déjà enregistrée ({existant_ref.libelle} — {formater_fcfa(existant_ref.montant)} FCFA).",
+            )
+
+    if montant_val > 0 and lib_norm:
+        candidats = (
+            db.query(Depense)
+            .filter(
+                Depense.school_id == target_school_id,
+                Depense.montant == montant_val,
+            )
+            .all()
+        )
+        for dep in candidats:
+            dep_lib_norm = _normaliser_texte_depense(getattr(dep, "libelle", ""))
+            if dep_lib_norm != lib_norm:
+                continue
+
+            dt_dep = parse_date_securisee(getattr(dep, "date_depense", None))
+            if verifier_meme_jour and dt_dep and date_dt:
+                if dt_dep.date() == date_dt.date():
+                    return (
+                        True,
+                        f"⚠️ Une opération identique (**{dep.libelle}**, **{formater_fcfa(dep.montant)} FCFA**) a déjà été saisie le {dt_dep.strftime('%d/%m/%Y')} (pièce `{dep.reference_piece}`).",
+                    )
+
+            if verifier_meme_mois_paie and mois_paie_libelle:
+                if _normaliser_texte_depense(mois_paie_libelle) in dep_lib_norm:
+                    return (
+                        True,
+                        f"⚠️ Ce paiement (**{dep.libelle}**, **{formater_fcfa(dep.montant)} FCFA**) est déjà enregistré pour **{mois_paie_libelle}** (pièce `{dep.reference_piece}`).",
+                    )
+
+    return False, ""
+
+
+def bloquer_double_clic_rapide(cle_empreinte, delai_secondes=5.0):
+    """Bloque un second envoi strictement identique en moins de `delai_secondes` secondes."""
+    empreinte = hashlib.sha256(cle_empreinte.encode("utf-8")).hexdigest()
+    maintenant = time.time()
+    dernier_envoi = st.session_state.get("_last_depense_submit", {})
+    if dernier_envoi.get("hash") == empreinte and (maintenant - dernier_envoi.get("ts", 0.0)) < delai_secondes:
+        return True
+    st.session_state["_last_depense_submit"] = {"hash": empreinte, "ts": maintenant}
+    return False
+
+
+def _enregistrer_depense_securisee(
+    db,
+    target_school_id,
+    cycle_en_cours,
+    libelle_final,
+    montant_val,
+    categorie,
+    ref_clean,
+    date_obj,
+    username_connecte,
+    verifier_meme_jour=True,
+    verifier_meme_mois_paie=False,
+    mois_paie_libelle="",
+    action_audit=None,
+    module_audit="Gestion des Dépenses & Acomptes",
+    message_succes="✅ Enregistrement effectué avec succès !",
+):
+    dt_comb = datetime.combine(date_obj, datetime.now().time())
+    empreinte_str = f"{target_school_id}|{ref_clean}|{libelle_final}|{montant_val}|{date_obj}"
+
+    if bloquer_double_clic_rapide(empreinte_str):
+        st.warning("⚠️ Envoi déjà en cours de traitement, veuillez patienter...")
+        return False
+
+    doublon, msg_doublon = verifier_doublon_depense(
+        db=db,
+        target_school_id=target_school_id,
+        reference_piece=ref_clean,
+        libelle=libelle_final,
+        montant=montant_val,
+        date_dt=dt_comb,
+        verifier_meme_jour=verifier_meme_jour,
+        verifier_meme_mois_paie=verifier_meme_mois_paie,
+        mois_paie_libelle=mois_paie_libelle,
+    )
+    if doublon:
+        st.error(msg_doublon)
+        return False
+
+    try:
+        nouvelle_depense = Depense(
+            school_id=target_school_id,
+            cycle=cycle_en_cours,
+            libelle=libelle_final,
+            montant=montant_val,
+            categorie=categorie,
+            reference_piece=ref_clean,
+            date_depense=dt_comb,
+            auteur=username_connecte,
+        )
+        db.add(nouvelle_depense)
+        if action_audit:
+            log_action_erp(
+                module=module_audit,
+                action=action_audit,
+                statut="Critique",
+                valeur_avant="0 FCFA",
+                valeur_apres=f"{formater_fcfa(montant_val)} FCFA",
+            )
+        db.commit()
+        st.success(message_succes)
+        st.rerun()
+        return True
+    except IntegrityError:
+        db.rollback()
+        st.error("⚠️ Doublon détecté en base de données (référence déjà existante).")
+        return False
 
 
 def calculer_net_exact_depuis_paie(db, target_school_id, beneficiaire_nom, mois_selectionne):
@@ -432,38 +588,22 @@ def afficher_depenses():
                         elif not ref_clean:
                             st.error("⚠️ Le numéro de bon ou la référence est obligatoire.")
                         else:
-                            doublon = (
-                                db.query(Depense)
-                                .filter(
-                                    Depense.school_id == target_school_id,
-                                    Depense.reference_piece == ref_clean,
-                                )
-                                .first()
+                            _enregistrer_depense_securisee(
+                                db=db,
+                                target_school_id=target_school_id,
+                                cycle_en_cours=cycle_en_cours,
+                                libelle_final=libelle_final,
+                                montant_val=montant_acompte,
+                                categorie="Salaires Fixes & Personnel",
+                                ref_clean=ref_clean,
+                                date_obj=date_depense,
+                                username_connecte=username_connecte,
+                                verifier_meme_jour=False,
+                                verifier_meme_mois_paie=True,
+                                mois_paie_libelle=f"Mois : {mois_concerne}",
+                                action_audit=f"Versement Acompte : {libelle_final} ({formater_fcfa(montant_acompte)} FCFA)",
+                                message_succes="✅ Acompte enregistré avec succès !",
                             )
-                            if doublon:
-                                st.error(f"⚠️ La référence '{ref_clean}' existe déjà.")
-                            else:
-                                nouvelle_depense = Depense(
-                                    school_id=target_school_id,
-                                    cycle=cycle_en_cours,
-                                    libelle=libelle_final,
-                                    montant=montant_acompte,
-                                    categorie="Salaires Fixes & Personnel",
-                                    reference_piece=ref_clean,
-                                    date_depense=datetime.combine(date_depense, datetime.now().time()),
-                                    auteur=username_connecte,
-                                )
-                                db.add(nouvelle_depense)
-                                log_action_erp(
-                                    module="Gestion des Dépenses & Acomptes",
-                                    action=f"Versement Acompte : {libelle_final} ({formater_fcfa(montant_acompte)} FCFA)",
-                                    statut="Critique",
-                                    valeur_avant="0 FCFA",
-                                    valeur_apres=f"{formater_fcfa(montant_acompte)} FCFA",
-                                )
-                                db.commit()
-                                st.success("✅ Acompte enregistré avec succès !")
-                                st.rerun()
 
             elif type_saisie == "Salaire Fixe (Permanent / Admin)":
                 with st.form("form_add_salaire_fixe"):
@@ -516,31 +656,22 @@ def afficher_depenses():
                         elif not ref_clean:
                             st.error("⚠️ La référence est obligatoire.")
                         else:
-                            doublon = (
-                                db.query(Depense)
-                                .filter(
-                                    Depense.school_id == target_school_id,
-                                    Depense.reference_piece == ref_clean,
-                                )
-                                .first()
+                            _enregistrer_depense_securisee(
+                                db=db,
+                                target_school_id=target_school_id,
+                                cycle_en_cours=cycle_en_cours,
+                                libelle_final=libelle_final,
+                                montant_val=montant_fixe,
+                                categorie="Salaires Fixes & Personnel",
+                                ref_clean=ref_clean,
+                                date_obj=date_depense,
+                                username_connecte=username_connecte,
+                                verifier_meme_jour=False,
+                                verifier_meme_mois_paie=True,
+                                mois_paie_libelle=f"Mois : {mois_concerne}",
+                                action_audit=f"Versement Salaire Fixe : {libelle_final} ({formater_fcfa(montant_fixe)} FCFA)",
+                                message_succes="✅ Salaire fixe enregistré avec succès !",
                             )
-                            if doublon:
-                                st.error(f"⚠️ La référence '{ref_clean}' existe déjà.")
-                            else:
-                                nouvelle_depense = Depense(
-                                    school_id=target_school_id,
-                                    cycle=cycle_en_cours,
-                                    libelle=libelle_final,
-                                    montant=montant_fixe,
-                                    categorie="Salaires Fixes & Personnel",
-                                    reference_piece=ref_clean,
-                                    date_depense=datetime.combine(date_depense, datetime.now().time()),
-                                    auteur=username_connecte,
-                                )
-                                db.add(nouvelle_depense)
-                                db.commit()
-                                st.success("✅ Salaire fixe enregistré avec succès !")
-                                st.rerun()
 
             elif type_saisie == "Salaire Vacation (Horaire)":
                 col_top1, col_top2, col_top3 = st.columns(3)
@@ -772,33 +903,22 @@ def afficher_depenses():
                         elif not ref_clean:
                             st.error("⚠️ Le numéro de bon de caisse est obligatoire.")
                         else:
-                            doublon = (
-                                db.query(Depense)
-                                .filter(
-                                    Depense.school_id == target_school_id,
-                                    Depense.reference_piece == ref_clean,
-                                )
-                                .first()
+                            _enregistrer_depense_securisee(
+                                db=db,
+                                target_school_id=target_school_id,
+                                cycle_en_cours=cycle_en_cours,
+                                libelle_final=libelle_final,
+                                montant_val=montant_calcule,
+                                categorie="Salaires Fixes & Personnel",
+                                ref_clean=ref_clean,
+                                date_obj=date_depense,
+                                username_connecte=username_connecte,
+                                verifier_meme_jour=False,
+                                verifier_meme_mois_paie=True,
+                                mois_paie_libelle=f"Mois : {mois_vacation}",
+                                action_audit=f"Versement Vacation : {libelle_final} ({formater_fcfa(montant_calcule)} FCFA)",
+                                message_succes="✅ Vacation enregistrée avec succès !",
                             )
-                            if doublon:
-                                st.error(f"⚠️ La référence '{ref_clean}' existe déjà.")
-                            else:
-                                nouvelle_depense = Depense(
-                                    school_id=target_school_id,
-                                    cycle=cycle_en_cours,
-                                    libelle=libelle_final,
-                                    montant=montant_calcule,
-                                    categorie="Salaires Fixes & Personnel",
-                                    reference_piece=ref_clean,
-                                    date_depense=datetime.combine(
-                                        date_depense, datetime.now().time()
-                                    ),
-                                    auteur=username_connecte,
-                                )
-                                db.add(nouvelle_depense)
-                                db.commit()
-                                st.success("✅ Vacation enregistrée avec succès !")
-                                st.rerun()
 
             else:
                 ref_auto_classique = generer_prochaine_reference_piece(db, target_school_id)
@@ -839,38 +959,27 @@ def afficher_depenses():
                     submitted = st.form_submit_button("💾 Valider et Enregistrer", type="primary")
                     if submitted:
                         ref_clean = ref_piece.strip()
+                        libelle_final = f"{libelle_depense.strip()} [{mode_paiement}]"
                         if not libelle_depense.strip() or montant <= 0:
                             st.error("⚠️ Veuillez renseigner des informations valides.")
                         elif not ref_clean:
                             st.error("⚠️ Le numéro de pièce justificative est obligatoire.")
                         else:
-                            doublon = (
-                                db.query(Depense)
-                                .filter(
-                                    Depense.school_id == target_school_id,
-                                    Depense.reference_piece == ref_clean,
-                                )
-                                .first()
+                            _enregistrer_depense_securisee(
+                                db=db,
+                                target_school_id=target_school_id,
+                                cycle_en_cours=cycle_en_cours,
+                                libelle_final=libelle_final,
+                                montant_val=montant,
+                                categorie=categorie,
+                                ref_clean=ref_clean,
+                                date_obj=date_depense,
+                                username_connecte=username_connecte,
+                                verifier_meme_jour=True,
+                                verifier_meme_mois_paie=False,
+                                action_audit=f"Dépense : {libelle_final} ({formater_fcfa(montant)} FCFA)",
+                                message_succes="✅ Dépense enregistrée avec succès !",
                             )
-                            if doublon:
-                                st.error(f"⚠️ La référence '{ref_clean}' existe déjà.")
-                            else:
-                                nouvelle_depense = Depense(
-                                    school_id=target_school_id,
-                                    cycle=cycle_en_cours,
-                                    libelle=f"{libelle_depense.strip()} [{mode_paiement}]",
-                                    montant=montant,
-                                    categorie=categorie,
-                                    reference_piece=ref_clean,
-                                    date_depense=datetime.combine(
-                                        date_depense, datetime.now().time()
-                                    ),
-                                    auteur=username_connecte,
-                                )
-                                db.add(nouvelle_depense)
-                                db.commit()
-                                st.success("✅ Dépense enregistrée avec succès !")
-                                st.rerun()
 
         with tab_mynita:
             st.markdown(
@@ -977,47 +1086,30 @@ def afficher_depenses():
                     elif not numero_beneficiaire.strip():
                         st.error("⚠️ Le numéro de téléphone du bénéficiaire est obligatoire.")
                     else:
-                        doublon_m = (
-                            db.query(Depense)
-                            .filter(
-                                Depense.school_id == target_school_id,
-                                Depense.reference_piece == ref_clean_m,
-                            )
-                            .first()
-                        )
-                        if doublon_m:
-                            st.error(f"⚠️ La référence Mynita '{ref_clean_m}' existe déjà.")
-                        else:
-                            nouvelle_depense_m = Depense(
-                                school_id=target_school_id,
-                                cycle=cycle_en_cours,
-                                libelle=libelle_mynita_final,
-                                montant=montant_mynita,
-                                categorie="Salaires Fixes & Personnel",
-                                reference_piece=ref_clean_m,
-                                date_depense=datetime.combine(
-                                    date_mynita, datetime.now().time()
-                                ),
-                                auteur=username_connecte,
-                            )
-                            db.add(nouvelle_depense_m)
-                            log_action_erp(
-                                module="Gestion Mynita & Trésorerie",
-                                action=(
-                                    f"Transfert Mynita (Caisse: {numero_expediteur} -> "
-                                    f"{numero_beneficiaire}) vers {beneficiaire_mynita} "
-                                    f"({formater_fcfa(montant_mynita)} FCFA) - Réf: {ref_clean_m}"
-                                ),
-                                statut="Critique",
-                                valeur_avant="0 FCFA",
-                                valeur_apres=f"{formater_fcfa(montant_mynita)} FCFA",
-                            )
-                            db.commit()
-                            st.success(
+                        _enregistrer_depense_securisee(
+                            db=db,
+                            target_school_id=target_school_id,
+                            cycle_en_cours=cycle_en_cours,
+                            libelle_final=libelle_mynita_final,
+                            montant_val=montant_mynita,
+                            categorie="Salaires Fixes & Personnel",
+                            ref_clean=ref_clean_m,
+                            date_obj=date_mynita,
+                            username_connecte=username_connecte,
+                            verifier_meme_jour=False,
+                            verifier_meme_mois_paie=True,
+                            mois_paie_libelle=f"Mois : {mois_mynita}",
+                            action_audit=(
+                                f"Transfert Mynita (Caisse: {numero_expediteur} -> "
+                                f"{numero_beneficiaire}) vers {beneficiaire_mynita} "
+                                f"({formater_fcfa(montant_mynita)} FCFA) - Réf: {ref_clean_m}"
+                            ),
+                            module_audit="Gestion Mynita & Trésorerie",
+                            message_succes=(
                                 f"✅ Paiement Mynita de **{formater_fcfa(montant_mynita)} FCFA** "
                                 f"validé pour **{beneficiaire_mynita}** (Réf: `{ref_clean_m}`) !"
-                            )
-                            st.rerun()
+                            ),
+                        )
 
         with tab_historique:
             st.markdown(
@@ -1099,6 +1191,7 @@ def afficher_depenses():
                                 st.caption("🔒 Consultation seule")
 
     except Exception as e:
+        db.rollback()
         st.error(f"Erreur technique : {e}")
     finally:
         db.close()

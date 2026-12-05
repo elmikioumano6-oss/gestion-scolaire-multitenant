@@ -63,7 +63,10 @@ def est_role_administratif(role_ou_poste):
         return False
     if "enseignant" in norm or "professeur" in norm or "vacataire" in norm:
         return False
-    return any(re.search(rf"(?<!\w){re.escape(normaliser_texte(p))}(?!\w)", norm) for p in POSTES_ADMINISTRATIFS)
+    return any(
+        re.search(rf"(?<!\w){re.escape(normaliser_texte(p))}(?!\w)", norm)
+        for p in POSTES_ADMINISTRATIFS
+    )
 
 
 def collecter_identites_administratives(db, school_id, tous_enseignants):
@@ -342,7 +345,7 @@ def afficher_etat_paie_administration(mois, date_paie):
                             acompte_depenses += float(getattr(dep, "montant", 0.0) or 0.0)
                 acompte = float(getattr(p, "acompte", 0.0) or 0.0) + acompte_depenses
                 poste = getattr(p, "role", "Administratif")
-                net_a_payer = salaire_base + primes - acompte
+                net_a_payer = max(0.0, salaire_base + primes - acompte)
                 total_net_global += net_a_payer
                 lignes_html += (
                     "<tr><td style='text-align: center;'>" + str(i) + "</td>"
@@ -400,7 +403,6 @@ def afficher_etat_paie_vacataires(mois, date_paie, cycle_filtre="Tous les cycles
             st.warning("Aucun enseignant enregistré.")
             return
 
-        # Exclusion stricte de tout personnel administratif (même s'il a des heures d'enseignement)
         identites_admin = collecter_identites_administratives(db, school_id, tous_enseignants_bruts)
         tous_enseignants = [
             ens for ens in tous_enseignants_bruts if not est_enseignant_administratif(ens, identites_admin)
@@ -466,7 +468,7 @@ def afficher_etat_paie_vacataires(mois, date_paie, cycle_filtre="Tous les cycles
         for entry in cahier_entries:
             try:
                 date_c = parse_date_securisee(getattr(entry, "date_cours", None))
-                if date_c and (date_c.month != num_mois or date_c.year != annee_mois):
+                if not date_c or date_c.month != num_mois or date_c.year != annee_mois:
                     continue
                 classe_entry = dict_classes_id.get(getattr(entry, "classe_id", None))
                 matched_ens_id = getattr(entry, "enseignant_id", None)
@@ -802,4 +804,3 @@ def afficher_paie():
 
 
 afficher_fiches_de_paie = afficher_paie
-afficher_paie = afficher_paie
