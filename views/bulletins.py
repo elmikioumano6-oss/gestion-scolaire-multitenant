@@ -1,18 +1,26 @@
 import base64
 from datetime import datetime
-from io import BytesIO
 import os
-import streamlit as st
-import streamlit.components.v1 as components
+import unicodedata
 from database.db_config import SessionLocal
 from database.models import ActivityLog, Classe, Eleve, Matiere, Note, School
+import streamlit as st
+import streamlit.components.v1 as components
 
 
 def get_image_base64(path):
-    if os.path.exists(path):
+    if path and os.path.exists(path):
         with open(path, "rb") as image_file:
             return base64.b64encode(image_file.read()).decode()
     return ""
+
+
+def _normaliser_texte(texte):
+    if not texte:
+        return ""
+    nfkd = unicodedata.normalize("NFKD", str(texte))
+    sans_accent = "".join(c for c in nfkd if not unicodedata.combining(c))
+    return " ".join(sans_accent.lower().replace("-", " ").replace("_", " ").split())
 
 
 def afficher_bulletins(niveau_actif="Collège"):
@@ -37,10 +45,10 @@ def afficher_bulletins(niveau_actif="Collège"):
         if ecole_active_id:
             ecole = db.query(School).filter(School.id == ecole_active_id).first()
             if ecole:
-                nom_ecole = ecole.nom.upper()
-                devise_ecole = getattr(ecole, "devise", devise_ecole)
-                adresse_ecole = getattr(ecole, "adresse", adresse_ecole).upper()
-                contacts_ecole = getattr(ecole, "contacts", contacts_ecole)
+                nom_ecole = (ecole.nom or nom_ecole).upper()
+                devise_ecole = getattr(ecole, "devise", devise_ecole) or devise_ecole
+                adresse_ecole = (getattr(ecole, "adresse", adresse_ecole) or adresse_ecole).upper()
+                contacts_ecole = getattr(ecole, "contacts", contacts_ecole) or contacts_ecole
 
         st.subheader("📄 Édition des Bulletins Scolaires Officiels")
         st.markdown(
@@ -56,9 +64,7 @@ def afficher_bulletins(niveau_actif="Collège"):
         if school_id:
             classes_query = classes_query.filter(Classe.school_id == school_id)
         else:
-            classes_query = classes_query.filter(
-                Classe.school_id == target_school_id
-            )
+            classes_query = classes_query.filter(Classe.school_id == target_school_id)
 
         classes = classes_query.all()
 
@@ -70,8 +76,8 @@ def afficher_bulletins(niveau_actif="Collège"):
 
         def get_label(obj):
             for attr in ["libelle", "nom", "name", "titre"]:
-                if hasattr(obj, attr):
-                    return getattr(obj, attr)
+                if hasattr(obj, attr) and getattr(obj, attr):
+                    return str(getattr(obj, attr)).strip()
             return f"ID {obj.id}"
 
         with st.container():
@@ -98,21 +104,20 @@ def afficher_bulletins(niveau_actif="Collège"):
                     horizontal=True,
                 )
 
-            # --- NOUVELLES OPTIONS DE CHOIX (DEVOIRS & INTERROGATIONS) ---
             with st.expander("🛠️ Options de calcul des notes (Devoirs & Interrogations)", expanded=False):
                 col_opt1, col_opt2 = st.columns(2)
                 with col_opt1:
                     inclure_interrogations = st.checkbox(
                         "Inclure les interrogations dans la note de classe",
                         value=True,
-                        help="Si coché, les interrogations et devoirs sont combinés. Sinon, seuls les devoirs comptent."
+                        help="Si coché, les interrogations et devoirs sont combinés. Sinon, seuls les devoirs comptent.",
                     )
                 with col_opt2:
                     mode_devoirs = st.radio(
                         "Mode de prise en compte des devoirs :",
                         options=["Moyenne de tous les devoirs", "Ne garder que le meilleur devoir"],
                         index=0,
-                        help="Détermine si l'on calcule la moyenne de tous les devoirs ou si l'on retient la meilleure note."
+                        help="Détermine si l'on calcule la moyenne de tous les devoirs ou si l'on retient la meilleure note.",
                     )
 
         eleves_query = db.query(Eleve).filter(Eleve.classe_id == classe_id)
@@ -122,16 +127,12 @@ def afficher_bulletins(niveau_actif="Collège"):
         if school_id:
             eleves_query = eleves_query.filter(Eleve.school_id == school_id)
         else:
-            eleves_query = eleves_query.filter(
-                Eleve.school_id == target_school_id
-            )
+            eleves_query = eleves_query.filter(Eleve.school_id == target_school_id)
 
-        eleves = eleves_query.all()
+        eleves = eleves_query.order_by(Eleve.nom, Eleve.prenom).all()
 
         if not eleves:
-            st.info(
-                f"Aucun élève actif inscrit dans la classe de {classe_choisie}."
-            )
+            st.info(f"Aucun élève actif inscrit dans la classe de {classe_choisie}.")
             return
 
         eleve_id_selectionne = None
@@ -162,57 +163,65 @@ def afficher_bulletins(niveau_actif="Collège"):
         db.add(nouveau_log)
         db.commit()
 
-        # --- Filtrage strict par classe_id ---
-        matieres_query = db.query(Matiere).filter(
-            Matiere.classe_id == classe_id
-        )
+        # --- Filtrage strict par classe_id de l'élève ---
+        matieres_query = db.query(Matiere).filter(Matiere.classe_id == classe_id)
         if hasattr(Matiere, "deleted_at"):
             matieres_query = matieres_query.filter(Matiere.deleted_at.is_(None))
 
         if school_id:
-            matieres_query = matieres_query.filter(
-                Matiere.school_id == school_id
-            )
+            matieres_query = matieres_query.filter(Matiere.school_id == school_id)
         else:
-            matieres_query = matieres_query.filter(
-                Matiere.school_id == target_school_id
-            )
+            matieres_query = matieres_query.filter(Matiere.school_id == target_school_id)
 
         matieres = matieres_query.all()
 
+        # Exclusion de l'Économie Familiale en classe de 3e
+        classe_norm = _normaliser_texte(classe_choisie)
         is_troisieme = (
-            "3" in classe_choisie.upper()
-            or "TROISIEME" in classe_choisie.upper()
+            classe_norm.startswith("3 ")
+            or classe_norm.startswith("3e")
+            or classe_norm.startswith("3eme")
+            or "troisieme" in classe_norm
         )
+
         matieres_filtrees = []
+        cles_matieres_vues = set()
         for m in matieres:
-            nom_m_lower = get_label(m).lower()
-            if is_troisieme and (
-                "economie familiale" in nom_m_lower
-                or "familiale et sociale" in nom_m_lower
-            ):
+            nom_m_norm = _normaliser_texte(get_label(m))
+            if not nom_m_norm:
                 continue
-            mat_filtrees.append(m) if 'mat_filtrees' in locals() else matieres_filtrees.append(m)
+            if is_troisieme and ("economie familiale" in nom_m_norm or "familiale et sociale" in nom_m_norm):
+                continue
+            if nom_m_norm not in cles_matieres_vues:
+                cles_matieres_vues.add(nom_m_norm)
+                matieres_filtrees.append(m)
+
         matieres = matieres_filtrees
 
-        # --- TRI PÉDAGOGIQUE STRICT ET HIÉRARCHISÉ DES MATIÈRES ---
+        if not matieres:
+            st.warning(
+                f"⚠️ Aucune matière configurée pour la classe **{classe_choisie}**."
+            )
+            return
+
+        # --- Tri pédagogique des matières ---
         ordre_matieres = [
-            "français", "francais", "littérature", "litterature", "philosophie", "philo",
-            "mathématiques", "mathematiques", "maths",
-            "sciences physiques", "physique-chimie",
+            "francais", "litterature", "philosophie", "philo",
+            "mathematiques", "maths",
+            "sciences physiques", "physique chimie",
             "science de la vie et de la terre", "sciences de la vie et de la terre", "svt", "sciences naturelles", "science naturelle",
-            "histoire-géographie", "histoire-geographie", "histoire", "géographie", "geographie",
+            "histoire geographie", "histoire", "geographie",
             "anglais", "espagnol", "allemand", "arabe",
-            "éducation civique", "education civique", "civique",
-            "économie familiale", "economie familiale", "économie familiale et sociale", "economie familiale et sociale",
-            "eps", "éducation physique", "education physique",
+            "education civique", "civique",
+            "economie familiale", "economie familiale et sociale",
+            "eps", "education physique",
             "physique", "chimie",
-            "arts plastiques", "musique"
+            "arts plastiques", "musique",
         ]
 
         def get_priorite_matiere(m):
-            nom_m = get_label(m).lower().strip()
-            coef = int(getattr(m, "coefficient", 2) or 2)
+            nom_m = _normaliser_texte(get_label(m))
+            coef = float(getattr(m, "coefficient", 2) or 2)
             if "conduite" in nom_m:
                 return (2, 999, -coef, nom_m)
             for index, mot_cle in enumerate(ordre_matieres):
@@ -222,35 +231,62 @@ def afficher_bulletins(niveau_actif="Collège"):
 
         matieres = sorted(matieres, key=get_priorite_matiere)
 
+        ids_matieres_classe = {m.id for m in matieres}
+
         toutes_notes_classe = (
-            db.query(Note).join(Eleve).filter(Eleve.classe_id == classe_id).all()
+            db.query(Note)
+            .join(Eleve)
+            .filter(
+                Eleve.classe_id == classe_id,
+                Note.matiere_id.in_(ids_matieres_classe),
+                Note.valeur.isnot(None),
+            )
+            .all()
         )
         notes_periode = [
-            n
-            for n in toutes_notes_classe
-            if str(getattr(n, "semestre", "")) == str(semestre)
+            n for n in toutes_notes_classe if str(getattr(n, "semestre", "")) == str(semestre)
         ]
         notes_s1 = [
-            n
-            for n in toutes_notes_classe
-            if str(getattr(n, "semestre", "")) in ["Semestre 1"]
+            n for n in toutes_notes_classe if str(getattr(n, "semestre", "")) == "Semestre 1"
         ]
+
+        def _note_matiere_eleve(notes_mat_dict, mode_dev, incl_inter):
+            devs = notes_mat_dict.get("devoirs", [])
+            inters = notes_mat_dict.get("interrogations", [])
+            if not devs and not inters:
+                return None
+
+            val_dev = None
+            if devs:
+                val_dev = (
+                    max(devs)
+                    if mode_dev == "Ne garder que le meilleur devoir"
+                    else sum(devs) / len(devs)
+                )
+
+            val_inter = (sum(inters) / len(inters)) if (incl_inter and inters) else None
+
+            if val_dev is not None and val_inter is not None:
+                return (val_dev + val_inter) / 2.0
+            if val_dev is not None:
+                return val_dev
+            return val_inter
 
         def calculer_moyennes_notes(notes_subset):
             matrice = {}
             for n in notes_subset:
                 e_id = n.eleve_id
                 m_id = getattr(n, "matiere_id", None)
+                if m_id not in ids_matieres_classe:
+                    continue
                 val = float(getattr(n, "valeur", 0.0))
-                # On peut distinguer le type si l'attribut existe (ex: type_evaluation = 'devoir' ou 'interrogation')
-                # S'il n'existe pas, on traite toutes les notes de la matière.
-                type_eval = str(getattr(n, "type_evaluation", "devoir")).lower()
+                type_eval = _normaliser_texte(getattr(n, "type_evaluation", "devoir"))
 
                 if e_id not in matrice:
                     matrice[e_id] = {}
                 if m_id not in matrice[e_id]:
                     matrice[e_id][m_id] = {"devoirs": [], "interrogations": []}
-                
+
                 if "interro" in type_eval:
                     matrice[e_id][m_id]["interrogations"].append(val)
                 else:
@@ -259,64 +295,78 @@ def afficher_bulletins(niveau_actif="Collège"):
             moy_dict = {}
             for e in eleves:
                 notes_e = matrice.get(e.id, {})
-                if notes_e:
-                    mots_moy = []
-                    for m in matieres:
-                        if m.id in notes_e:
-                            devs = notes_e[m.id]["devoirs"]
-                            inters = notes_e[m.id]["interrogations"]
+                somme_pts_pond = 0.0
+                somme_coefs_notes = 0.0
 
-                            # Application du choix des devoirs
-                            val_dev = 0.0
-                            if devs:
-                                if mode_devoirs == "Ne garder que le meilleur devoir":
-                                    val_dev = max(devs)
-                                else:
-                                    val_dev = sum(devs) / len(devs)
+                for m in matieres:
+                    if m.id in notes_e:
+                        note_m = _note_matiere_eleve(
+                            notes_e[m.id], mode_devoirs, inclure_interrogations
+                        )
+                        if note_m is not None:
+                            coef_m = float(getattr(m, "coefficient", 2) or 2)
+                            somme_pts_pond += note_m * coef_m
+                            somme_coefs_notes += coef_m
 
-                            # Application du choix des interrogations
-                            if inclure_interrogations and inters:
-                                val_inter = sum(inters) / len(inters)
-                                # Combinaison (ex: équilibrée ou simple moyenne globale)
-                                note_matiere = (val_dev + val_inter) / 2 if val_dev > 0 and val_inter > 0 else (val_dev or val_inter)
-                            else:
-                                note_matiere = val_dev
-
-                            if note_matiere > 0 or devs or inters:
-                                mots_moy.append(note_matiere)
-
-                    moy_dict[e.id] = (
-                        round(sum(mots_moy) / len(mots_moy), 2)
-                        if mots_moy
-                        else 0.0
-                    )
-                else:
-                    moy_dict[e.id] = 0.0
+                moy_dict[e.id] = (
+                    round(somme_pts_pond / somme_coefs_notes, 2)
+                    if somme_coefs_notes > 0
+                    else 0.0
+                )
             return matrice, moy_dict
 
         matrice_notes, moyennes_generales = calculer_moyennes_notes(notes_periode)
         _, moyennes_s1 = calculer_moyennes_notes(notes_s1)
 
-        # --- CALCUL DYNAMIQUE DE LA CONDUITE DE LA CLASSE ---
+        # Rang par matière pour chaque élève
+        rangs_par_matiere = {}
+        for m in matieres:
+            scores_m = []
+            for e in eleves:
+                m_data = matrice_notes.get(e.id, {}).get(m.id, {"devoirs": [], "interrogations": []})
+                note_m = _note_matiere_eleve(m_data, mode_devoirs, inclure_interrogations)
+                if note_m is not None:
+                    scores_m.append((e.id, round(note_m, 2)))
+            scores_m.sort(key=lambda x: x[1], reverse=True)
+            rang_map = {}
+            rang_courant = 0
+            precedent_val = None
+            for idx_s, (el_id_s, val_s) in enumerate(scores_m, start=1):
+                if val_s != precedent_val:
+                    rang_courant = idx_s
+                    precedent_val = val_s
+                el_obj_s = next((x for x in eleves if x.id == el_id_s), None)
+                sx_s = str(getattr(el_obj_s, "sexe", "")).strip().upper()
+                is_f_s = sx_s in ["F", "FÉMININ", "FEMININ", "FILLE"]
+                rang_map[el_id_s] = (
+                    "1ère" if (rang_courant == 1 and is_f_s) else ("1er" if rang_courant == 1 else f"{rang_courant}ème")
+                )
+            rangs_par_matiere[m.id] = rang_map
+
+        # --- Conduite de la classe ---
         conduite_obj_global = next(
-            (m for m in matieres if "conduite" in get_label(m).lower()), None
+            (m for m in matieres if "conduite" in _normaliser_texte(get_label(m))), None
         )
-        conduite_classe_val = 0.0  
+        conduite_classe_val = 0.0
         if conduite_obj_global:
             toutes_notes_conduite = [
-                float(n.valeur) for n in notes_periode if getattr(n, "matiere_id", None) == conduite_obj_global.id
+                float(n.valeur)
+                for n in notes_periode
+                if getattr(n, "matiere_id", None) == conduite_obj_global.id
             ]
             if toutes_notes_conduite:
-                conduite_classe_val = round(sum(toutes_notes_conduite) / len(toutes_notes_conduite), 2)
+                conduite_classe_val = round(
+                    sum(toutes_notes_conduite) / len(toutes_notes_conduite), 2
+                )
 
         moyennes_annuelles = {}
         for e in eleves:
             m_s1 = moyennes_s1.get(e.id, 0.0)
             m_s2 = moyennes_generales.get(e.id, 0.0)
-            if ("2" in semestre) and (m_s1 > 0 or m_s2 > 0):
+            if "2" in semestre and (m_s1 > 0 or m_s2 > 0):
                 moyennes_annuelles[e.id] = round((m_s1 + m_s2) / 2.0, 2)
             else:
-                moyennes_annuelles[e.id] = m_s2 if ("2" in semestre) else m_s1
+                moyennes_annuelles[e.id] = m_s2 if "2" in semestre else m_s1
 
         classement_trie = sorted(
             moyennes_generales.items(), key=lambda x: x[1], reverse=True
@@ -347,11 +397,7 @@ def afficher_bulletins(niveau_actif="Collège"):
         )
 
         vals_moyennes = [v for v in moyennes_generales.values() if v > 0]
-        moy_classe_val = (
-            round(sum(vals_moyennes) / len(vals_moyennes), 2)
-            if vals_moyennes
-            else 0.0
-        )
+        moy_classe_val = round(sum(vals_moyennes) / len(vals_moyennes), 2) if vals_moyennes else 0.0
         max_moy_val = round(max(vals_moyennes), 2) if vals_moyennes else 0.0
         min_moy_val = round(min(vals_moyennes), 2) if vals_moyennes else 0.0
 
@@ -382,25 +428,11 @@ def afficher_bulletins(niveau_actif="Collège"):
             rang_annuel = (
                 "1ère"
                 if (position_annuelle_idx == 1 and is_fille)
-                else (
-                    "1er"
-                    if position_annuelle_idx == 1
-                    else f"{position_annuelle_idx} ème"
-                )
+                else ("1er" if position_annuelle_idx == 1 else f"{position_annuelle_idx} ème")
             )
 
             conduite_obj = next(
-                (
-                    m
-                    for m in matieres
-                    if "conduite"
-                    in (
-                        m.libelle
-                        if hasattr(m, "libelle")
-                        else getattr(m, "nom", "")
-                    ).lower()
-                ),
-                None,
+                (m for m in matieres if "conduite" in _normaliser_texte(get_label(m))), None
             )
 
             box_checked = '<span style="display:inline-block; width:11px; height:11px; border:1px solid #000; text-align:center; line-height:10px; font-weight:bold; font-size:9px; background-color:#e2e8f0; margin-right:3px;">X</span>'
@@ -413,7 +445,9 @@ def afficher_bulletins(niveau_actif="Collège"):
             chk_blame = box_unchecked
 
             if conduite_obj:
-                notes_cond_dict = matrice_notes.get(eleve_obj.id, {}).get(conduite_obj.id, {"devoirs": [], "interrogations": []})
+                notes_cond_dict = matrice_notes.get(eleve_obj.id, {}).get(
+                    conduite_obj.id, {"devoirs": [], "interrogations": []}
+                )
                 notes_cond_list = notes_cond_dict["devoirs"] + notes_cond_dict["interrogations"]
                 if notes_cond_list:
                     note_conduite_eleve = sum(notes_cond_list) / len(notes_cond_list)
@@ -429,7 +463,11 @@ def afficher_bulletins(niveau_actif="Collège"):
             chk_non_inscrit = box_unchecked
 
             notes_eleve = matrice_notes.get(eleve_obj.id, {})
-            has_notes = any(notes_eleve.get(m.id, {}).get("devoirs") or notes_eleve.get(m.id, {}).get("interrogations") for m in matieres if m.id != (conduite_obj.id if conduite_obj else None))
+            has_notes = any(
+                notes_eleve.get(m.id, {}).get("devoirs") or notes_eleve.get(m.id, {}).get("interrogations")
+                for m in matieres
+                if m.id != (conduite_obj.id if conduite_obj else None)
+            )
 
             if has_notes:
                 chk_inscrit = box_checked if moy_eleve >= 10 else box_unchecked
@@ -438,30 +476,35 @@ def afficher_bulletins(niveau_actif="Collège"):
                 chk_non_inscrit = box_checked if moy_eleve < 10 else box_unchecked
 
             lignes_html = ""
-            total_coef = 0
-            total_moyen_coef = 0
+            total_coef = 0.0
+            total_moyen_coef = 0.0
 
             for m in matieres:
                 m_nom = get_label(m)
                 m_data = notes_eleve.get(m.id, {"devoirs": [], "interrogations": []})
                 devs = m_data["devoirs"]
                 inters = m_data["interrogations"]
-                coef = int(getattr(m, "coefficient", 2) or 2)
+                coef_num = float(getattr(m, "coefficient", 2) or 2)
+                coef_str = f"{coef_num:g}"
 
                 if devs or inters:
-                    val_dev = max(devs) if (devs and mode_devoirs == "Ne garder que le meilleur devoir") else (sum(devs) / len(devs) if devs else 0.0)
-                    val_inter = sum(inters) / len(inters) if inters else 0.0
+                    val_dev = (
+                        max(devs)
+                        if (devs and mode_devoirs == "Ne garder que le meilleur devoir")
+                        else (sum(devs) / len(devs) if devs else None)
+                    )
+                    val_inter = (sum(inters) / len(inters)) if (inclure_interrogations and inters) else None
 
-                    if inclure_interrogations and inters and devs:
-                        note_classe = (val_dev + val_inter) / 2
-                    elif inclure_interrogations and inters:
-                        note_classe = val_inter
-                    else:
+                    if val_dev is not None and val_inter is not None:
+                        note_classe = (val_dev + val_inter) / 2.0
+                    elif val_dev is not None:
                         note_classe = val_dev
+                    else:
+                        note_classe = val_inter
 
                     note_compo = note_classe
-                    moyen_coef = note_classe * coef
-                    total_coef += coef
+                    moyen_coef = note_classe * coef_num
+                    total_coef += coef_num
                     total_moyen_coef += moyen_coef
 
                     appreciation = (
@@ -480,7 +523,7 @@ def afficher_bulletins(niveau_actif="Collège"):
                     note_classe_str = f"{note_classe:.2f}"
                     note_compo_str = f"{note_compo:.2f}"
                     moyen_coef_str = f"{round(moyen_coef, 2):.2f}"
-                    rang_str = rang_eleve
+                    rang_str = rangs_par_matiere.get(m.id, {}).get(eleve_obj.id, "")
                 else:
                     note_classe_str = ""
                     note_compo_str = ""
@@ -493,7 +536,7 @@ def afficher_bulletins(niveau_actif="Collège"):
                                 <td style="border: 1px solid #000080; padding: 4px 6px; text-align: left; font-size: 0.75rem; line-height: 14px; word-break: break-word;">{m_nom}</td>
                                 <td style="border: 1px solid #000080; padding: 4px 8px; text-align: center; font-size: 0.8rem;">{note_classe_str}</td>
                                 <td style="border: 1px solid #000080; padding: 4px 8px; text-align: center; font-size: 0.8rem;">{note_compo_str}</td>
-                                <td style="border: 1px solid #000080; padding: 4px 8px; text-align: center; font-size: 0.8rem;">{coef}</td>
+                                <td style="border: 1px solid #000080; padding: 4px 8px; text-align: center; font-size: 0.8rem;">{coef_str}</td>
                                 <td style="border: 1px solid #000080; padding: 4px 8px; text-align: center; font-size: 0.8rem;">{moyen_coef_str}</td>
                                 <td style="border: 1px solid #000080; padding: 4px 8px; text-align: center; font-size: 0.8rem;">{rang_str}</td>
                                 <td style="border: 1px solid #000080; padding: 4px 8px; text-align: center; font-size: 0.8rem;">{appreciation}</td>
@@ -538,10 +581,10 @@ def afficher_bulletins(niveau_actif="Collège"):
                                     box-sizing: border-box !important;
                                 }}
                             }}
-                            body {{ 
-                                background: #f0f2f5; 
-                                font-family: Arial, sans-serif; 
-                                margin: 0; 
+                            body {{
+                                background: #f0f2f5;
+                                font-family: Arial, sans-serif;
+                                margin: 0;
                                 padding: 10px 0;
                             }}
                             .print-container {{
@@ -653,8 +696,8 @@ def afficher_bulletins(niveau_actif="Collège"):
                             <div style="border: 1px solid #000080; background-color: #000080; color: #FFFFFF; padding: 6px; text-align: center; font-size: 0.8rem; margin-bottom: 6px;">
                                 <div style="display: flex; justify-content: space-around; font-weight: bold;">
                                     <span>Total de la période</span>
-                                    <span>{total_coef}</span>
-                                    <span>{total_moyen_coef:.2f} sur {total_coef * 20}</span>
+                                    <span>{total_coef:g}</span>
+                                    <span>{total_moyen_coef:.2f} sur {total_coef * 20:g}</span>
                                 </div>
                                 <div style="display: flex; justify-content: space-around; margin-top: 3px; font-weight: bold; border-top: 1px solid #334155; padding-top: 3px;">
                                     <span>Moyenne Périodique</span>
@@ -710,9 +753,7 @@ def afficher_bulletins(niveau_actif="Collège"):
             components.html(bulletin_html, height=1140, scrolling=False)
 
         if portee == "Élève unique" and eleve_id_selectionne:
-            eleve_s = (
-                db.query(Eleve).filter(Eleve.id == eleve_id_selectionne).first()
-            )
+            eleve_s = db.query(Eleve).filter(Eleve.id == eleve_id_selectionne).first()
             if eleve_s:
                 rendre_bulletin(eleve_s)
         elif portee == "Toute la classe":
