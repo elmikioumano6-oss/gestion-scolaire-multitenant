@@ -1,8 +1,8 @@
 from datetime import datetime
+import re
 import unicodedata
 import pandas as pd
 import streamlit as st
-import streamlit.components.v1 as components
 from database.db_config import SessionLocal
 from database.models import (
     CahierTexte,
@@ -73,6 +73,37 @@ def _extraire_liste_normalisee(valeur):
     return [normaliser_chaine(m) for m in morceaux if normaliser_chaine(m)]
 
 
+def _extraire_duree_heures(seance):
+    for attr in ("duree", "duree_heures", "heures"):
+        val = getattr(seance, attr, None)
+        if val is not None:
+            try:
+                v_f = float(val)
+                if v_f > 0:
+                    return v_f
+            except (TypeError, ValueError):
+                pass
+
+    d_str = (
+        str(getattr(seance, "duree_seance", "") or "")
+        .strip()
+        .lower()
+        .replace(",", ".")
+    )
+    if not d_str:
+        return 1.0
+
+    match = re.search(r"(\d+(?:\.\d+)?)", d_str)
+    if match:
+        try:
+            val_num = float(match.group(1))
+            if val_num > 0:
+                return val_num
+        except ValueError:
+            pass
+    return 1.0
+
+
 def _resoudre_enseignant_connecte(db, ecole_active_id, username, user_role):
     """Retourne (enseignant_obj, acces_global_admin)."""
     user_obj = (
@@ -132,7 +163,6 @@ def _filtrer_classes_enseignant(toutes_classes_ecole, enseignant_obj, db=None):
     classes_retenues = []
     ids_retenus = set()
 
-    # 1. Relation directe ou table d'association si présente
     for attr_rel in ("classes", "classes_list"):
         rel_val = getattr(enseignant_obj, attr_rel, None)
         if isinstance(rel_val, list):
@@ -142,7 +172,6 @@ def _filtrer_classes_enseignant(toutes_classes_ecole, enseignant_obj, db=None):
                         classes_retenues.append(c_item)
                         ids_retenus.add(c_item.id)
 
-    # 2. Libellés normalisés dans classes_attribuees / classes
     cls_raw = (
         getattr(enseignant_obj, "classes_attribuees", None)
         or getattr(enseignant_obj, "classes", None)
@@ -161,7 +190,9 @@ def _filtrer_classes_enseignant(toutes_classes_ecole, enseignant_obj, db=None):
     return classes_retenues
 
 
-def get_matieres_classe_strict(classe_obj, ecole_active_id, db, enseignant_obj=None, acces_global=False):
+def get_matieres_classe_strict(
+    classe_obj, ecole_active_id, db, enseignant_obj=None, acces_global=False
+):
     if not classe_obj:
         return []
     try:
@@ -723,32 +754,43 @@ def afficher_espace_enseignants():
                                 pass
 
                 volume_total_prevu = volume_prevu
-                tances_entrees = (
-                    db.query(CahierTexte)
-                    .filter(
-                        CahierTexte.school_id == ecole_active_id,
-                        CahierTexte.classe_id == classe_obj.id,
-                    )
+
+                cahier_q = db.query(CahierTexte).filter(
+                    CahierTexte.school_id == ecole_active_id,
+                    CahierTexte.classe_id == classe_obj.id,
+                )
+                if hasattr(CahierTexte, "deleted_at"):
+                    cahier_q = cahier_q.filter(CahierTexte.deleted_at.is_(None))
+                tances_entrees = cahier_q.all()
+
+                toutes_matieres_ecole = (
+                    db.query(Matiere)
+                    .filter(Matiere.school_id == ecole_active_id)
                     .all()
                 )
+                matieres_ref = {
+                    m.id: normaliser_chaine(
+                        m.libelle
+                        if hasattr(m, "libelle") and m.libelle
+                        else getattr(m, "nom", "")
+                    )
+                    for m in toutes_matieres_ecole
+                }
 
                 seances_mat = []
                 for e in tances_entrees:
-                    if getattr(e, "matiere_id", None) == matiere_obj.id:
+                    e_mat_id = getattr(e, "matiere_id", None)
+                    e_mat_norm = matieres_ref.get(e_mat_id, "")
+                    if not e_mat_norm:
+                        e_mat_norm = normaliser_chaine(
+                            getattr(e, "matiere", "") or getattr(e, "nom_matiere", "")
+                        )
+                    if e_mat_id == matiere_obj.id or (mat_norm and e_mat_norm == mat_norm):
                         seances_mat.append(e)
 
-                volume_dispense = 0.0
-                for seance in seances_mat:
-                    duree_val = float(getattr(seance, "duree", 0.0) or 0.0)
-                    if duree_val > 0:
-                        volume_dispense += duree_val
-                    else:
-                        d_str = str(getattr(seance, "duree_seance", "1 heure"))
-                        try:
-                            chiffre = float("".join(filter(str.isdigit, d_str)) or 1)
-                            volume_dispense += chiffre
-                        except Exception:
-                            volume_dispense += 1.0
+                volume_dispense = sum(
+                    _extraire_duree_heures(seance) for seance in seances_mat
+                )
 
                 reste_a_recouvrer = max(0.0, volume_total_prevu - volume_dispense)
                 progression_pct = min(
@@ -817,237 +859,82 @@ def afficher_espace_enseignants():
                     "08h00 - 09h00",
                     "09h00 - 10h00",
                     "10h00 - 11h00",
-                    "11h30 - 12h30",
-                    "12h30 - 13h30",
-                    "13h30 - 14h30",
+                    "11h00 - 12h00",
+                    "14h00 - 15h00",
+                    "15h00 - 16h00",
+                    "16h00 - 17h00",
                 ]
-                heures_actives = [h for h in creneaux_ordre if h in heures_presents]
-                if not heures_actives:
-                    heures_actives = sorted(list(heures_presents))
-
-                headers_html = "<th>Jour</th>" + "".join(
-                    [f"<th>{h}</th>" for h in heures_actives]
+                heures_actives = [h for h in creneaux_ordre if h in heures_presents] + sorted(
+                    list(heures_presents - set(creneaux_ordre))
                 )
 
-                lignes_tbody_ens = ""
-                for j in jours_actifs:
-                    lignes_tbody_ens += f"<tr><td>{j}</td>"
-                    for h in heures_actives:
-                        match_c = edt_prof_exclusif.get((j, h))
-                        if match_c:
-                            contact_str = (
-                                f"<br><span style='font-size: 0.7rem; color: #60a5fa;'>📞 {match_c.contact}</span>"
-                                if hasattr(match_c, "contact") and match_c.contact
-                                else ""
-                            )
-                            prof_str = (
-                                f"<br><span style='font-size: 0.75rem; color: #94a3b8;'>👨‍🏫 {match_c.enseignant}</span>"
-                                if (hasattr(match_c, "enseignant") and match_c.enseignant)
-                                else ""
-                            )
-                            lignes_html_cell = f"""
-                            <td>
-                                <div style="color: #34d399; font-weight: 700; font-size: 0.85rem; margin-bottom: 3px;">📖 {match_c.matiere}</div>
-                                {prof_str}
-                                {contact_str}
-                            </td>
-                            """
-                            lignes_tbody_ens += lignes_html_cell
-                        else:
-                            lignes_tbody_ens += "<td>—</td>"
-                    lignes_tbody_ens += "</tr>"
+                df_edt = pd.DataFrame(index=heures_actives, columns=jours_actifs)
+                for (j, h), item in edt_prof_exclusif.items():
+                    salle = getattr(item, "salle", "") or ""
+                    prof = getattr(item, "enseignant", "") or ""
+                    cellule = matiere_enseignant
+                    if salle:
+                        cellule += f"\nSalle: {salle}"
+                    if prof and acces_global:
+                        cellule += f"\n({prof})"
+                    df_edt.loc[h, j] = cellule
 
-                html_table_ens = (
-                    """
-                <!DOCTYPE html>
-                <html>
-                <head>
-                <meta charset="utf-8">
-                <style>
-                    body {
-                        background-color: #0e1117;
-                        color: #f3f4f6;
-                        font-family: sans-serif;
-                        margin: 0;
-                        padding: 0;
-                    }
-                    .edt-container {
-                        background-color: #0e1117;
-                        padding: 0.5rem;
-                        border-radius: 12px;
-                        border: 1px solid rgba(255, 255, 255, 0.1);
-                    }
-                    .styled-table {
-                        width: 100%;
-                        border-collapse: collapse;
-                        border-radius: 8px;
-                        overflow: hidden;
-                        border: 1px solid #2d3748;
-                    }
-                    .styled-table th {
-                        background-color: #1a202c;
-                        color: #e2e8f0;
-                        text-align: center;
-                        padding: 12px 8px;
-                        font-size: 0.85rem;
-                        border-bottom: 2px solid #4a5568;
-                    }
-                    .styled-table td {
-                        background-color: #111827;
-                        color: #cbd5e0;
-                        text-align: center;
-                        padding: 12px 8px;
-                        font-size: 0.80rem;
-                        border-bottom: 1px solid #1f2937;
-                        border-right: 1px solid #1f2937;
-                        vertical-align: middle;
-                        height: 65px;
-                        word-break: break-word;
-                    }
-                    .styled-table td:first-child {
-                        font-weight: 600;
-                        color: #60a5fa;
-                        background-color: #161e2e;
-                        width: 110px;
-                    }
-                </style>
-                </head>
-                <body>
-                <div class="edt-container">
-                    <table class="styled-table">
-                        <thead>
-                            <tr>
-                                """
-                    + headers_html
-                    + """
-                            </tr>
-                        </thead>
-                        <tbody>
-                            """
-                    + lignes_tbody_ens
-                    + """
-                        </tbody>
-                    </table>
-                </div>
-                </body>
-                </html>
-                """
-                )
-                components.html(html_table_ens, height=250, scrolling=True)
+                st.dataframe(df_edt.fillna("—"), use_container_width=True)
 
         with tab_eval:
             st.markdown(
-                f'<h4 class="tab-title">📅 Planning Officiel des Évaluations — Classe : {classe_enseignant} ({matiere_enseignant})</h4>',
+                f'<h4 class="tab-title">📅 Planning des Évaluations — {matiere_enseignant} ({classe_enseignant})</h4>',
                 unsafe_allow_html=True,
             )
-            st.markdown(
-                "Consultez ci-dessous les devoirs et compositions programmés pour votre classe et votre matière."
-            )
-
-            if classe_obj:
-                mat_norm_cible = normaliser_chaine(matiere_enseignant)
-                data_evals = []
-                seen_evals = set()
-
-                evals_brutes = (
-                    db.query(Evaluation)
-                    .filter(
-                        Evaluation.school_id == ecole_active_id,
-                        Evaluation.classe_id == classe_obj.id,
-                    )
-                    .order_by(Evaluation.date_evaluation)
-                    .all()
+            try:
+                eval_q = db.query(Evaluation).filter(
+                    Evaluation.school_id == ecole_active_id,
+                    Evaluation.classe_id == classe_obj.id,
                 )
+                if hasattr(Evaluation, "deleted_at"):
+                    eval_q = eval_q.filter(Evaluation.deleted_at.is_(None))
+                evaluations = eval_q.all()
 
-                for ev in evals_brutes:
-                    correspond = False
-                    if matiere_obj and getattr(ev, "matiere_id", None) == matiere_obj.id:
-                        correspond = True
-                    else:
-                        ev_mat_txt = getattr(
-                            ev,
-                            "intitule",
-                            getattr(
-                                ev, "matiere", getattr(ev, "nom_matiere", "")
-                            ),
+                mat_norm_eval = normaliser_chaine(matiere_enseignant)
+                evals_mat = []
+                for ev in evaluations:
+                    ev_mat_id = getattr(ev, "matiere_id", None)
+                    ev_mat_nom = normaliser_chaine(
+                        getattr(ev, "matiere", "") or getattr(ev, "nom_matiere", "")
+                    )
+                    if ev_mat_id == matiere_obj.id or (
+                        mat_norm_eval and ev_mat_nom == mat_norm_eval
+                    ):
+                        evals_mat.append(ev)
+
+                if not evals_mat:
+                    st.info(
+                        f"ℹ️ Aucune évaluation planifiée pour **{matiere_enseignant}** en **{classe_enseignant}**."
+                    )
+                else:
+                    lignes_eval = []
+                    for ev in evals_mat:
+                        dt_ev = getattr(ev, "date_evaluation", None) or getattr(
+                            ev, "date", None
                         )
-                        m_norm_ev = normaliser_chaine(ev_mat_txt)
-                        if ev_mat_txt and m_norm_ev == mat_norm_cible:
-                            correspond = True
-
-                    if correspond:
-                        date_ev_str = (
-                            ev.date_evaluation.strftime("%d/%m/%Y")
-                            if ev.date_evaluation
-                            else "23/11/2026"
+                        dt_str = (
+                            dt_ev.strftime("%d/%m/%Y")
+                            if hasattr(dt_ev, "strftime")
+                            else str(dt_ev or "—")
                         )
-                        horaire_ev_str = (
-                            f"{ev.heure_debut} - {ev.heure_fin}"
-                            if hasattr(ev, "heure_debut") and ev.heure_debut
-                            else "08h00 - 10h00"
-                        )
-
-                        cle_unique = (date_ev_str, horaire_ev_str, matiere_enseignant)
-                        if cle_unique in seen_evals:
-                            continue
-                        seen_evals.add(cle_unique)
-
-                        duree_str = "2h"
-                        if (
-                            hasattr(ev, "heure_debut")
-                            and hasattr(ev, "heure_fin")
-                            and ev.heure_debut
-                            and ev.heure_fin
-                        ):
-                            try:
-                                t1 = datetime.strptime(
-                                    str(ev.heure_debut).strip(), "%H:%M"
-                                )
-                                t2 = datetime.strptime(
-                                    str(ev.heure_fin).strip(), "%H:%M"
-                                )
-                                diff = t2 - t1
-                                heures = diff.seconds // 3600
-                                minutes = (diff.seconds % 3600) // 60
-                                duree_str = (
-                                    f"{heures}h{minutes:02d}"
-                                    if minutes > 0
-                                    else f"{heures}h"
-                                )
-                            except Exception:
-                                duree_str = f"{ev.heure_debut} - {ev.heure_fin}"
-
-                        data_evals.append(
+                        lignes_eval.append(
                             {
-                                "Semestre": getattr(ev, "semestre", "Semestre 1"),
-                                "Type d'Examen": getattr(
-                                    ev, "type_evaluation", "Devoir"
-                                ),
-                                "Date": date_ev_str,
-                                "Horaire": horaire_ev_str,
-                                "Durée": duree_str,
-                                "Matière": matiere_enseignant,
-                                "Salle": getattr(ev, "salle", "Salle Principale"),
+                                "Date": dt_str,
+                                "Titre / Type": getattr(ev, "titre", None)
+                                or getattr(ev, "type_evaluation", "Évaluation"),
+                                "Période": getattr(ev, "semestre", None)
+                                or getattr(ev, "periode", "—"),
+                                "Remarques": getattr(ev, "description", None)
+                                or getattr(ev, "remarques", "—"),
                             }
                         )
-
-                if data_evals:
-                    st.dataframe(pd.DataFrame(data_evals), use_container_width=True)
-                else:
-                    st.info(
-                        f"ℹ️ Aucun planning d'évaluation n'a été publié pour la matière **{matiere_enseignant}** dans la classe de **{classe_enseignant}**."
-                    )
-            else:
-                st.warning("Veuillez sélectionner une classe valide.")
-
-    except Exception as e:
-        st.error(
-            f"⚠️ Une erreur est survenue lors du chargement de l'espace enseignant : {e}"
-        )
+                    st.dataframe(pd.DataFrame(lignes_eval), use_container_width=True)
+            except Exception as ex:
+                st.info(f"ℹ️ Planning des évaluations indisponible : {ex}")
     finally:
         db.close()
-
-
-afficher_enseignants = afficher_espace_enseignants
-afficher_espace_enseignant = afficher_espace_enseignants
-run = afficher_espace_enseignants
