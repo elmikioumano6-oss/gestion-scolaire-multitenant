@@ -1,6 +1,6 @@
 from datetime import datetime
 from database.db_config import Base
-from sqlalchemy import Boolean, Column, Date, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import BigInteger, Boolean, Column, Date, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import relationship, synonym
 
 
@@ -130,6 +130,7 @@ class Eleve(Base):
 
 
 class User(Base):
+    is_admin_ecole = Column(Boolean, nullable=False, default=False)
     __tablename__ = "users"
     __table_args__ = {'extend_existing': True}
 
@@ -465,3 +466,15 @@ class Depense(Base):
     date_depense = Column(DateTime, default=datetime.now)
     auteur = Column(String(100), nullable=True)
     reference_piece = Column(String(100), nullable=True)
+
+class SchoolRolePermission(Base):
+    __tablename__ = "school_role_permissions"
+    id = Column(BigInteger, primary_key=True, index=True)
+    school_id = Column(BigInteger, ForeignKey("schools.id", ondelete="CASCADE"), nullable=False, index=True)
+    role_name = Column(String(64), nullable=False)
+    has_admin_privileges = Column(Boolean, nullable=False, default=False)
+    can_manage_users = Column(Boolean, nullable=False, default=False)
+    can_manage_finances = Column(Boolean, nullable=False, default=False)
+    updated_by_user_id = Column(BigInteger, nullable=True)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=datetime.utcnow)
+    __table_args__ = (UniqueConstraint("school_id", "role_name", name="uq_school_role"),)

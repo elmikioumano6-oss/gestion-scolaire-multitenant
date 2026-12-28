@@ -1,3 +1,4 @@
+from core.permissions import can_delete_users, get_school_delegated_roles, has_admin_privileges, set_school_delegated_roles
 import streamlit as st
 import pandas as pd
 from database.db_config import SessionLocal
@@ -164,3 +165,37 @@ def afficher_utilisateurs(vue_selectionnee="Utilisateurs connectés"):
 
 # Alias de compatibilité
 afficher_utilisateurs = afficher_utilisateurs
+
+def _render_delegation_panel(db, target_school_id, current_user):
+    import streamlit as st
+    from database.models import User
+    if not target_school_id:
+        return
+    if not has_admin_privileges(current_user, db=db, school_id=target_school_id):
+        return
+    st.divider()
+    st.subheader("Multi-Admins & Delegation de roles")
+    current_roles = set(get_school_delegated_roles(db, target_school_id))
+    selected = st.multiselect(
+        "Roles beneficiant des privileges admin",
+        ["proviseur", "censeur", "surveillant", "econome"],
+        default=sorted(current_roles),
+    )
+    if st.button("Enregistrer la delegation", key="save_role_delegation"):
+        set_school_delegated_roles(
+            db,
+            int(target_school_id),
+            selected,
+            updated_by_user_id=getattr(current_user, "id", None),
+        )
+        st.success("Delegation enregistree.")
+    users = db.query(User).filter(User.school_id == int(target_school_id)).order_by(User.username).all()
+    if users:
+        labels = {f"{u.username} ({u.role})": u for u in users}
+        chosen_label = st.selectbox("Compte multi-admin ecole (is_admin_ecole)", list(labels.keys()), key="multi_admin_user")
+        chosen_user = labels[chosen_label]
+        flag = st.checkbox("Activer is_admin_ecole", value=bool(getattr(chosen_user, "is_admin_ecole", False)), key="flag_is_admin_ecole")
+        if st.button("Mettre a jour le statut admin ecole", key="save_is_admin_ecole"):
+            chosen_user.is_admin_ecole = bool(flag)
+            db.commit()
+            st.success("Statut mis a jour.")

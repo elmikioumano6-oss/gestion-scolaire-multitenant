@@ -1,3 +1,4 @@
+from core.permissions import get_school_delegated_roles, has_admin_privileges, normaliser_role
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import importlib
@@ -294,6 +295,7 @@ def main():
     st.session_state.setdefault("school_id", None)
     st.session_state.setdefault("school_name", "")
     st.session_state.setdefault("is_super_admin", False)
+    st.session_state.setdefault("is_admin_ecole", False)
 
     if not st.session_state.get("authenticated") or not st.session_state.get(
         "username"
@@ -352,7 +354,7 @@ def main():
                 st.session_state["school_name"] = school_obj.nom
                 st.session_state["school_code"] = school_obj.code
 
-        if current_user.school_id and not is_super_admin:
+        if current_user.school_id and not _app_has_school_admin(current_user, current_user.school_id):
             ecole_verif = (
                 db_sec.query(School)
                 .filter(School.id == current_user.school_id)
@@ -365,7 +367,7 @@ def main():
                 )
                 st.stop()
 
-        if not is_super_admin and getattr(
+        if not _app_has_school_admin(None, st.session_state.get('school_id')) and getattr(
             current_user, "changer_mdp_requis", False
         ):
             st.markdown(
@@ -910,3 +912,33 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+def _app_has_school_admin(user=None, school_id=None):
+    import streamlit as st
+    if bool(st.session_state.get("is_super_admin", False)):
+        return True
+    if bool(st.session_state.get("is_admin_ecole", False)):
+        return True
+    role = normaliser_role(
+        getattr(user, "role", None) if user is not None else st.session_state.get("role", "")
+    )
+    if role in {"admin", "directeur", "fondateur"}:
+        return True
+    try:
+        from database.db import SessionLocal
+        sid = school_id
+        if sid is None and user is not None:
+            sid = getattr(user, "school_id", None)
+        if sid is None:
+            sid = st.session_state.get("school_id")
+        if sid is not None:
+            db = SessionLocal()
+            try:
+                if user is not None and has_admin_privileges(user, db=db, school_id=int(sid)):
+                    return True
+                return role in set(get_school_delegated_roles(db, int(sid)))
+            finally:
+                db.close()
+    except Exception:
+        pass
+    return False

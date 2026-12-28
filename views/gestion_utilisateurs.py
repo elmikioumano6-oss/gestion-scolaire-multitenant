@@ -66,6 +66,23 @@ def generer_mdp_personnalise(nom, telephone):
     return f"{lettres}{chiffres}"
 
 
+def _badge_statut_html(est_en_ligne: bool) -> str:
+    if est_en_ligne:
+        return (
+            '<span style="display:inline-flex;align-items:center;gap:6px;'
+            'background:#16A34A;color:#FFFFFF;padding:3px 11px;border-radius:999px;'
+            'font-size:12px;font-weight:700;line-height:1.25;border:1px solid #22C55E;">'
+            '<span style="width:7px;height:7px;border-radius:50%;background:#DCFCE7;"></span>'
+            'En ligne</span>'
+        )
+    return (
+        '<span style="display:inline-flex;align-items:center;gap:6px;'
+        'background:#1E293B;color:#94A3B8;padding:3px 10px;border-radius:999px;'
+        'font-size:12px;font-weight:600;line-height:1.25;border:1px solid #334155;">'
+        'Hors ligne</span>'
+    )
+
+
 def afficher_gestion_utilisateurs():
     st.subheader("Gestion des Comptes Utilisateurs & Roles")
     st.markdown(
@@ -111,6 +128,8 @@ def afficher_gestion_utilisateurs():
             "directeur",
             "fondateur",
             "proviseur",
+            "censeur",
+            "surveillant",
         ] or "admin" in username_connecte.lower()
 
         tab_liste, tab_ajout = st.tabs([
@@ -174,7 +193,7 @@ def afficher_gestion_utilisateurs():
             if not utilisateurs_db:
                 st.info("Aucun utilisateur enregistre dans cet etablissement.")
             else:
-                data_u = []
+                lignes_html = []
                 noms_vus = set()
                 maintenant = datetime.now()
 
@@ -182,23 +201,38 @@ def afficher_gestion_utilisateurs():
                     if u.username not in noms_vus:
                         noms_vus.add(u.username)
 
-                        statut_connexion = "Hors ligne"
+                        est_en_ligne = False
                         if hasattr(u, "derniere_activite") and u.derniere_activite:
                             diff = maintenant - u.derniere_activite
                             if diff < timedelta(minutes=5):
-                                statut_connexion = "En ligne"
+                                est_en_ligne = True
 
-                        data_u.append({
-                            "Nom d'utilisateur": u.username,
-                            "Role / Fonction": getattr(u, "role", "N/D"),
-                            "Statut Actuel": statut_connexion,
-                            "Mot de passe a changer": (
-                                "Oui" if getattr(u, "changer_mdp_requis", False) else "Non"
-                            ),
-                        })
+                        role_txt = getattr(u, "role", "N/D")
+                        mdp_txt = "Oui" if getattr(u, "changer_mdp_requis", False) else "Non"
+                        badge_html = _badge_statut_html(est_en_ligne)
 
-                df_users = pd.DataFrame(data_u)
-                st.dataframe(df_users, use_container_width=True)
+                        lignes_html.append(
+                            f"<tr>"
+                            f"<td style='padding:9px 12px;border-bottom:1px solid #1E293B;color:#E2E8F0;'>{u.username}</td>"
+                            f"<td style='padding:9px 12px;border-bottom:1px solid #1E293B;color:#CBD5E1;'>{role_txt}</td>"
+                            f"<td style='padding:9px 12px;border-bottom:1px solid #1E293B;'>{badge_html}</td>"
+                            f"<td style='padding:9px 12px;border-bottom:1px solid #1E293B;color:#CBD5E1;'>{mdp_txt}</td>"
+                            f"</tr>"
+                        )
+
+                tableau_html = (
+                    "<div style='width:100%;overflow-x:auto;border:1px solid #1E293B;border-radius:8px;background:#0F172A;'>"
+                    "<table style='width:100%;border-collapse:collapse;font-size:13px;text-align:left;'>"
+                    "<thead><tr style='background:#111827;color:#94A3B8;border-bottom:1px solid #1E293B;'>"
+                    "<th style='padding:10px 12px;'>Nom d'utilisateur</th>"
+                    "<th style='padding:10px 12px;'>Role / Fonction</th>"
+                    "<th style='padding:10px 12px;'>Statut Actuel</th>"
+                    "<th style='padding:10px 12px;'>Mot de passe a changer</th>"
+                    "</tr></thead>"
+                    f"<tbody>{''.join(lignes_html)}</tbody>"
+                    "</table></div>"
+                )
+                st.markdown(tableau_html, unsafe_allow_html=True)
 
                 st.markdown("---")
                 st.markdown("### Reinitialiser & Envoyer les acces par WhatsApp (Compte par compte)")

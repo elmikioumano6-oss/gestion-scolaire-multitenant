@@ -1,3 +1,4 @@
+from core.permissions import has_admin_privileges, normaliser_role
 import base64
 from datetime import datetime
 import hashlib
@@ -258,7 +259,7 @@ def afficher_bulletins(niveau_actif="Collège"):
     db = SessionLocal()
     try:
         target_school_id = school_id
-        if is_super_admin and not target_school_id:
+        if _bulletins_has_admin(target_school_id) and not target_school_id:
             ecole_defaut = db.query(School).first()
             target_school_id = ecole_defaut.id if ecole_defaut else 1
 
@@ -1119,3 +1120,27 @@ def afficher_bulletins(niveau_actif="Collège"):
 
 run = afficher_bulletins
 main = afficher_bulletins
+
+
+def _bulletins_has_admin(school_id=None):
+    import streamlit as st
+    if bool(st.session_state.get("is_super_admin", False)):
+        return True
+    if bool(st.session_state.get("is_admin_ecole", False)):
+        return True
+    role = normaliser_role(st.session_state.get("role", ""))
+    if role in {"admin", "directeur", "fondateur"}:
+        return True
+    try:
+        from database.db import SessionLocal
+        from core.permissions import get_school_delegated_roles
+        sid = school_id if school_id is not None else st.session_state.get("school_id")
+        if sid is not None:
+            db = SessionLocal()
+            try:
+                return role in set(get_school_delegated_roles(db, int(sid)))
+            finally:
+                db.close()
+    except Exception:
+        pass
+    return False
