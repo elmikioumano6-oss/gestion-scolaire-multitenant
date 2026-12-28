@@ -29,6 +29,21 @@ def _normaliser_texte(texte):
     return " ".join(sans_accent.lower().replace("-", " ").replace("_", " ").split())
 
 
+def _lire_config_bulletin(nom_cle, defaut=""):
+    """Lit une clé depuis l'environnement puis st.secrets sans lever d'erreur si secrets.toml est invalide."""
+    val_env = os.environ.get(nom_cle)
+    if val_env is not None and str(val_env).strip():
+        return str(val_env).strip()
+    if hasattr(st, "secrets"):
+        try:
+            val_sec = st.secrets.get(nom_cle, defaut)
+            if val_sec is not None and str(val_sec).strip():
+                return str(val_sec).strip()
+        except Exception:
+            pass
+    return defaut
+
+
 def _resoudre_logo_ecole_b64(ecole, school_id, nom_ecole="", code_ecole=""):
     """Retourne (mime, base64) du logo propre à school_id sans fuite vers CSP RAHMAT-FH."""
     if ecole:
@@ -684,23 +699,19 @@ def afficher_bulletins(niveau_actif="Collège"):
             recap_annuel_html = ""
             if "2" in semestre:
                 recap_annuel_html = f"""
-                        <div style="border: 1px solid #000080; background-color: #000080; color: #FFFFFF; padding: 5px; text-align: center; font-size: 0.8rem; margin-bottom: 6px;">
+                        <div style="border: 1px solid #000080; background-color: #000080; color: #FFFFFF !important; padding: 5px; text-align: center; font-size: 0.8rem; margin-bottom: 6px;">
                             <div style="display: flex; justify-content: space-around; font-weight: bold;">
                                 <span>Moyenne S1 : <b>{moy_s1_eleve:.2f} / 20</b></span>
                                 <span>Moyenne Actuelle : <b>{moy_eleve:.2f} / 20</b></span>
-                                <span style="color: #38BDF8;">Moyenne Annuelle : <b>{moy_annuelle_eleve:.2f} / 20</b> (Rang : {rang_annuel})</span>
+                                <span style="color: #38BDF8 !important;">Moyenne Annuelle : <b>{moy_annuelle_eleve:.2f} / 20</b> (Rang : {rang_annuel})</span>
                             </div>
                         </div>
                         """
 
-            secret_hmac = str(
-                os.environ.get("BULLETIN_HMAC_SECRET", "")
-                or (st.secrets.get("BULLETIN_HMAC_SECRET", "") if hasattr(st, "secrets") else "")
-            ).strip()
-            base_verify_url = str(
-                os.environ.get("BULLETIN_VERIFY_URL", "")
-                or (st.secrets.get("BULLETIN_VERIFY_URL", "") if hasattr(st, "secrets") else "")
-                or "https://app.gestionscolairepro.com/?page=verifier"
+            secret_hmac = _lire_config_bulletin("BULLETIN_HMAC_SECRET", "")
+            base_verify_url = _lire_config_bulletin(
+                "BULLETIN_VERIFY_URL",
+                "https://app.gestionscolairepro.com/?page=verifier",
             ).strip()
 
             mat_eleve = str(getattr(eleve_obj, "matricule", "N/A") or "N/A")
@@ -708,10 +719,35 @@ def afficher_bulletins(niveau_actif="Collège"):
             sem_code = "S2" if "2" in semestre else "S1"
             classe_norm_qr = _normaliser_texte(classe_choisie)
             rang_norm_qr = _normaliser_texte(rang_eleve).replace(" ", "")
-            notes_hash_qr = hashlib.sha256(
-                f"{ecole_active_id}|{classe_norm_qr}|{mat_eleve}|{sem_code}|{moy_eleve:.2f}".encode("utf-8")
-            ).hexdigest()[:16]
 
+            lignes_canon = []
+            for m in matieres:
+                m_data = notes_eleve.get(m.id, {"devoirs": [], "interrogations": []})
+                devs = m_data["devoirs"]
+                inters = m_data["interrogations"]
+                coef_num = float(getattr(m, "coefficient", 2) or 2)
+                if devs or inters:
+                    val_dev = (
+                        max(devs)
+                        if (devs and mode_devoirs == "Ne garder que le meilleur devoir")
+                        else (sum(devs) / len(devs) if devs else None)
+                    )
+                    val_inter = (
+                        (sum(inters) / len(inters)) if (inclure_interrogations and inters) else None
+                    )
+                    if val_dev is not None and val_inter is not None:
+                        note_classe = (val_dev + val_inter) / 2.0
+                    elif val_dev is not None:
+                        note_classe = val_dev
+                    else:
+                        note_classe = val_inter
+                    lignes_canon.append(
+                        f"{_normaliser_texte(get_label(m))}:{coef_num:g}:{note_classe:.2f}"
+                    )
+                else:
+                    lignes_canon.append(f"{_normaliser_texte(get_label(m))}:{coef_num:g}:")
+
+            notes_hash_qr = hashlib.sha256("|".join(lignes_canon).encode("utf-8")).hexdigest()[:16]
             payload_qr = (
                 f"{ecole_active_id}|{annee_scolaire}|{sem_code}|{mat_eleve}|"
                 f"{classe_norm_qr}|{moy_eleve:.2f}|"
@@ -723,7 +759,6 @@ def afficher_bulletins(niveau_actif="Collège"):
                 else "unsigned"
             )
 
-            sep = "&" if "?" in base_verify_url else "?"
             query_qr = urllib.parse.urlencode(
                 {
                     "page": "verifier",
@@ -738,7 +773,7 @@ def afficher_bulletins(niveau_actif="Collège"):
             verification_url = (
                 f"{base_verify_url}&{query_qr.removeprefix('page=verifier&')}"
                 if "page=verifier" in base_verify_url
-                else f"{base_verify_url}{sep}{query_qr}"
+                else f"{base_verify_url}{'&' if '?' in base_verify_url else '?'}{query_qr}"
             )
             qr_code_api = (
                 "https://api.qrserver.com/v1/create-qr-code/?size=100x100&data="
@@ -753,18 +788,35 @@ def afficher_bulletins(niveau_actif="Collège"):
                         <style>
                             @page {{
                                 size: A4 portrait;
-                                margin: 5mm;
+                                margin: 4mm;
                             }}
                             @media print {{
-                                body {{ background: #FFFFFF; margin: 0; }}
+                                html, body {{
+                                    background: #FFFFFF !important;
+                                    margin: 0 !important;
+                                    padding: 0 !important;
+                                    width: 210mm !important;
+                                    height: 297mm !important;
+                                    -webkit-print-color-adjust: exact !important;
+                                    print-color-adjust: exact !important;
+                                }}
                                 .no-print {{ display: none !important; }}
                                 .bulletin-page {{
+                                    width: 202mm !important;
+                                    max-width: 202mm !important;
+                                    min-height: 286mm !important;
+                                    margin: 0 auto !important;
+                                    padding: 8mm 10mm !important;
                                     border: 2px solid #000080 !important;
                                     box-shadow: none !important;
-                                    margin: 0 auto !important;
-                                    padding: 10mm 12mm !important;
-                                    width: 195mm !important;
                                     box-sizing: border-box !important;
+                                    display: flex !important;
+                                    flex-direction: column !important;
+                                    justify-content: space-between !important;
+                                }}
+                                table, tr, td, th, div, span {{
+                                    -webkit-print-color-adjust: exact !important;
+                                    print-color-adjust: exact !important;
                                 }}
                             }}
                             body {{
@@ -808,51 +860,152 @@ def afficher_bulletins(niveau_actif="Collège"):
                         <div class="print-container no-print">
                             <button class="print-btn" onclick="window.print()">🖨️ Imprimer / Enregistrer en PDF (A4)</button>
                         </div>
+
                         <div class="bulletin-page">
-                            <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #000080; padding-bottom: 6px; margin-bottom: 8px;">
-                                <div>
-                                    <div style="font-size: 0.72rem; font-weight: bold;">REPUBLIQUE DU NIGER</div>
-                                    <div style="font-size: 0.68rem;">MINISTERE DE L'EDUCATION NATIONALE</div>
-                                    <div style="font-size: 0.78rem; font-weight: bold; color: #000080;">{nom_ecole}</div>
-                                    <div style="font-size: 0.65rem; font-style: italic;">{devise_ecole}</div>
+                            <div style="border: 1px solid #000080; padding: 6px; margin-bottom: 6px;">
+                                <div style="display: flex; justify-content: space-between; align-items: center;">
+                                    <div style="text-align: left; width: 38%; font-size: 0.68rem; font-weight: bold; line-height: 1.25;">
+                                        REPUBLIQUE DU NIGER<br>
+                                        MINISTERE DE L'EDUCATION NATIONALE<br>
+                                        <span style="color: #000080;">{nom_ecole}</span><br>
+                                        <span style="font-size: 0.6rem; font-weight: normal; font-style: italic;">{devise_ecole}</span>
+                                    </div>
+                                    <div style="text-align: center; width: 24%;">
+                                        <img src="{qr_code_api}" style="width: 50px; height: 50px; display: block; margin: 0 auto;" alt="QR Code" />
+                                    </div>
+                                    <div style="text-align: right; width: 38%;">
+                                        {logo_img_tag}
+                                    </div>
                                 </div>
+                            </div>
+
+                            <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #000080; padding-bottom: 4px; margin-bottom: 6px; font-size: 0.85rem;">
+                                <div style="font-weight: bold; color: #000080;">{nom_ecole}</div>
                                 <div style="text-align: center;">
-                                    <img src="{qr_code_api}" alt="QR Vérification" style="width: 72px; height: 72px;" />
+                                    <b>BULLETIN : {semestre.upper()}</b><br>
+                                    <span style="font-size: 0.75rem;">Année Scolaire : 2026-2027</span>
                                 </div>
-                                <div style="text-align: right;">{logo_img_tag}</div>
+                                <div></div>
                             </div>
-                            <div style="text-align: center; margin-bottom: 8px;">
-                                <b>BULLETIN : {semestre.upper()}</b><br>
-                                <span style="font-size: 0.78rem;">Année Scolaire : {annee_scolaire}</span>
+
+                            <div style="display: flex; justify-content: space-between; border: 1px solid #000080; padding: 8px 12px; margin-bottom: 6px; font-size: 0.8rem; background: #FAFAFA;">
+                                <div style="line-height: 1.35;">
+                                    <b>Nom et Prénom :</b> {getattr(eleve_obj, 'nom', '')} {getattr(eleve_obj, 'prenom', '')}<br>
+                                    <b>Matricule :</b> {getattr(eleve_obj, 'matricule', 'N/A')}<br>
+                                    <b>Moyenne :</b> {moy_eleve:.2f} / 20<br>
+                                    <b>Rang :</b> {rang_eleve}
+                                </div>
+                                <div style="line-height: 1.35;">
+                                    <b>Classe :</b> {classe_choisie}<br>
+                                    <b>Effectif :</b> {effectif}<br>
+                                    <b>Garçons :</b> {garcons}<br>
+                                    <b>Filles :</b> {filles}
+                                </div>
                             </div>
-                            {recap_annuel_html}
-                            <table style="width: 100%; border-collapse: collapse;">
+
+                            <table style="width: 100%; border-collapse: collapse; font-size: 0.8rem; margin-bottom: 6px; table-layout: fixed;">
+                                <colgroup>
+                                    <col style="width: 28%;">
+                                    <col style="width: 9%;">
+                                    <col style="width: 9%;">
+                                    <col style="width: 6%;">
+                                    <col style="width: 10%;">
+                                    <col style="width: 7%;">
+                                    <col style="width: 15%;">
+                                    <col style="width: 16%;">
+                                </colgroup>
                                 <thead>
-                                    <tr style="background-color: #800020; color: #FFFFFF; font-size: 0.78rem;">
-                                        <th style="border: 1px solid #000080; padding: 5px;">Matières</th>
-                                        <th style="border: 1px solid #000080; padding: 5px;">Note Classe</th>
-                                        <th style="border: 1px solid #000080; padding: 5px;">Note Compo</th>
-                                        <th style="border: 1px solid #000080; padding: 5px;">Coef</th>
-                                        <th style="border: 1px solid #000080; padding: 5px;">Moyen Coef</th>
-                                        <th style="border: 1px solid #000080; padding: 5px;">Rang</th>
-                                        <th style="border: 1px solid #000080; padding: 5px;">Appréciation</th>
-                                        <th style="border: 1px solid #000080; padding: 5px;">Signature</th>
+                                    <tr style="background-color: #800020; color: #FFFFFF !important; text-align: center; height: 28px;">
+                                        <th style="border: 1px solid #000080; padding: 4px; color: #FFFFFF !important;">Matières</th>
+                                        <th style="border: 1px solid #000080; padding: 4px; color: #FFFFFF !important;">Note Classe</th>
+                                        <th style="border: 1px solid #000080; padding: 4px; color: #FFFFFF !important;">Note Compo</th>
+                                        <th style="border: 1px solid #000080; padding: 4px; color: #FFFFFF !important;">Coef</th>
+                                        <th style="border: 1px solid #000080; padding: 4px; color: #FFFFFF !important;">Moyen Coef</th>
+                                        <th style="border: 1px solid #000080; padding: 4px; color: #FFFFFF !important;">Rang</th>
+                                        <th style="border: 1px solid #000080; padding: 4px; color: #FFFFFF !important;">Appréciation</th>
+                                        <th style="border: 1px solid #000080; padding: 4px; color: #FFFFFF !important;">Signature</th>
                                     </tr>
                                 </thead>
-                                <tbody>{lignes_html}</tbody>
+                                <tbody>
+                                    {lignes_html}
+                                </tbody>
                             </table>
+
+                            {recap_annuel_html}
+
+                            <div style="border: 1px solid #000080; background-color: #000080; color: #FFFFFF !important; padding: 5px 8px; font-size: 0.8rem;">
+                                <div style="display: flex; justify-content: space-between; font-weight: bold;">
+                                    <span>Total de la période</span>
+                                    <span>{total_coef:g}</span>
+                                    <span>{total_moyen_coef:.2f} sur {total_coef * 20:.2f}</span>
+                                </div>
+                                <div style="display: flex; justify-content: space-between; margin-top: 2px;">
+                                    <span>Moyenne Périodique</span>
+                                    <span style="color: #FEF08A !important; font-weight: bold;">{moy_eleve:.2f} sur 20</span>
+                                </div>
+                            </div>
+
+                            <div style="display: flex; justify-content: space-between; border: 1px solid #000080; border-top: none; padding: 6px 8px; font-size: 0.75rem; margin-bottom: 10px;">
+                                <div style="width: 24%;">
+                                    <b><u>Travail de la Classe</u></b><br>
+                                    Conduite classe : {conduite_classe_val:.2f}<br>
+                                    Moyenne classe : {moy_classe_val:.2f}<br>
+                                    Plus Forte : {max_moy_val:.2f}<br>
+                                    Plus Faible : {min_moy_val:.2f}<br>
+                                    Nb Moyennes : {len(vals_moyennes)}
+                                </div>
+                                <div style="width: 26%;">
+                                    <b><u>Conduite</u></b><br>
+                                    {chk_bien} Bien<br>
+                                    {chk_passable} Passable<br>
+                                    {chk_mal} Mal<br>
+                                    {chk_avertissement} Avertissement<br>
+                                    {chk_blame} Blâme
+                                </div>
+                                <div style="width: 28%;">
+                                    <b><u>Tableau d'honneur</u></b><br>
+                                    {chk_inscrit} Inscrit(e)<br>
+                                    {chk_felicitations} Félicitations<br>
+                                    {chk_encouragements} Encouragements<br>
+                                    {chk_non_inscrit} Non Inscrit(e)
+                                </div>
+                                <div style="width: 22%; text-align: center;">
+                                    <b><u>Assiduité</u></b><br><br>
+                                    <span style="color: #DC2626 !important; font-weight: bold; font-size: 0.9rem;">R - A - S</span>
+                                </div>
+                            </div>
+
+                            <div style="display: flex; justify-content: space-between; font-size: 0.82rem; text-align: center; margin-top: 12px;">
+                                <div style="width: 45%;">
+                                    <b>Le Proviseur</b><br><br><br>
+                                    <div style="border-bottom: 1px solid #000; width: 70%; margin: 0 auto;"></div>
+                                </div>
+                                <div style="width: 45%;">
+                                    <b>Appréciation des Parents</b><br><br><br>
+                                    <div style="border-bottom: 1px solid #000; width: 70%; margin: 0 auto;"></div>
+                                </div>
+                            </div>
+
+                            <div style="text-align: center; font-size: 0.68rem; color: #475569; margin-top: 10px;">
+                                {adresse_ecole} — {contacts_ecole}
+                            </div>
                         </div>
                     </body>
                     </html>
                     """
-            return bulletin_html
+            components.html(bulletin_html, height=1120, scrolling=True)
 
-        eleves_a_afficher = (
-            [e for e in eleves if e.id == eleve_id_selectionne]
-            if portee == "Élève unique"
-            else eleves
-        )
-        for el in eleves_a_afficher:
-            components.html(rendre_bulletin(el), height=920, scrolling=True)
+        if portee == "Élève unique":
+            eleve_obj = next((e for e in eleves if e.id == eleve_id_selectionne), None)
+            if eleve_obj:
+                rendre_bulletin(eleve_obj)
+        else:
+            for eleve_obj in eleves:
+                rendre_bulletin(eleve_obj)
+
     finally:
         db.close()
+
+
+run = afficher_bulletins
+main = afficher_bulletins
