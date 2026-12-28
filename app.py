@@ -106,6 +106,17 @@ def init_tenant_context():
                 st.session_state["school_name"] = "Gestion Scolaire Pro"
 
 
+def _resoudre_fonction_vue(module, nom_fonction):
+    if hasattr(module, nom_fonction):
+        return getattr(module, nom_fonction)
+    for alias in ("afficher_emploi_du_temps", "run", "main", "render"):
+        if hasattr(module, alias):
+            return getattr(module, alias)
+    raise AttributeError(
+        f"module '{module.__name__}' has no attribute '{nom_fonction}'"
+    )
+
+
 def main():
     start_total = time.time()
 
@@ -116,6 +127,21 @@ def main():
         initial_sidebar_state="expanded",
     )
 
+    # --- VÉRIFICATION PUBLIQUE DES BULLETINS VIA QR CODE ---
+    if st.query_params.get("page") == "verifier":
+        st.markdown(
+            '<style>[data-testid="stSidebar"] { display: none !important; }</style>',
+            unsafe_allow_html=True,
+        )
+        try:
+            from views.verifier import afficher_verification_bulletin
+
+            afficher_verification_bulletin()
+        except Exception as e:
+            logger.error(f"Erreur vérification bulletin: {e}")
+            st.error("Impossible de vérifier le bulletin pour le moment.")
+        st.stop()
+
     # --- GESTION ROBUSTE ET UNIFORMISÉE DU LOGO MOBILE ET PWA ---
     school_code = str(st.session_state.get("school_code", "")).strip().upper()
     school_name = str(st.session_state.get("school_name", "")).strip().lower()
@@ -125,21 +151,30 @@ def main():
     try:
         fichiers_racine = os.listdir(".")
         mots_cles = [school_code, school_name]
-        mots_cles_propres = [re.sub(r"[^a-z0-9]", "", m.lower()) for m in mots_cles if m]
+        mots_cles_propres = [
+            re.sub(r"[^a-z0-9]", "", m.lower()) for m in mots_cles if m
+        ]
 
         for fichier in fichiers_racine:
             if fichier.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
                 nom_fichier_clean = re.sub(r"[^a-z0-9]", "", fichier.lower())
-                if any(mot in nom_fichier_clean for mot in mots_cles_propres if len(mot) > 2):
+                if any(
+                    mot in nom_fichier_clean
+                    for mot in mots_cles_propres
+                    if len(mot) > 2
+                ):
                     logo_trouve = fichier
                     break
     except Exception:
         pass
 
     if not logo_trouve or not os.path.exists(logo_trouve):
-        logo_trouve = "Logo CSP-RAHMAT-FH.png" if os.path.exists("Logo CSP-RAHMAT-FH.png") else "Logo Gestion Scolaire Pro.png"
+        logo_trouve = (
+            "Logo CSP-RAHMAT-FH.png"
+            if os.path.exists("Logo CSP-RAHMAT-FH.png")
+            else "Logo Gestion Scolaire Pro.png"
+        )
 
-    # Copie normalisée du logo pour éviter les problèmes d'espaces et de chemins relatifs sur mobile
     logo_standardise = "logo_actif_ecole.png"
     try:
         if os.path.exists(logo_trouve):
@@ -147,7 +182,6 @@ def main():
     except Exception:
         pass
 
-    # Création dynamique du manifeste JSON avec un chemin propre
     manifest_data = {
         "name": school_name_actuel,
         "short_name": "ERP Scolaire",
@@ -157,13 +191,17 @@ def main():
         "theme_color": "#111827",
         "icons": [
             {
-                "src": logo_standardise if os.path.exists(logo_standardise) else "Logo Gestion Scolaire Pro.png",
+                "src": (
+                    logo_standardise
+                    if os.path.exists(logo_standardise)
+                    else "Logo Gestion Scolaire Pro.png"
+                ),
                 "sizes": "192x192 512x512",
-                "type": "image/png"
+                "type": "image/png",
             }
-        ]
+        ],
     }
-    
+
     try:
         with open("manifest.json", "w", encoding="utf-8") as f:
             json.dump(manifest_data, f)
@@ -187,7 +225,6 @@ def main():
     st.markdown(
         """
         <style>
-            /* Forcer le conteneur de la sidebar à afficher une barre de défilement large et contrastée */
             section[data-testid="stSidebar"] {
                 overflow: hidden !important;
             }
@@ -196,35 +233,25 @@ def main():
                 height: 100vh !important;
                 padding-right: 5px !important;
             }
-            
-            /* Largeur de la piste de défilement */
             section[data-testid="stSidebar"] ::-webkit-scrollbar {
                 width: 16px !important;
                 display: block !important;
                 visibility: visible !important;
             }
-            
-            /* Fond de la piste de défilement */
             section[data-testid="stSidebar"] ::-webkit-scrollbar-track {
                 background: #0b131d !important;
                 border-radius: 8px !important;
                 border: 1px solid rgba(212, 175, 55, 0.3) !important;
             }
-            
-            /* Le curseur (pouce) de défilement bien visible en couleur Or/Doré */
             section[data-testid="stSidebar"] ::-webkit-scrollbar-thumb {
                 background: #D4AF37 !important;
                 border-radius: 8px !important;
                 border: 3px solid #0b131d !important;
                 min-height: 40px !important;
             }
-            
-            /* Changement de couleur au survol du curseur */
             section[data-testid="stSidebar"] ::-webkit-scrollbar-thumb:hover {
                 background: #ff8800 !important;
             }
-
-            /* Personnalisation globale des barres de défilement de la page principale */
             ::-webkit-scrollbar {
                 width: 12px;
                 height: 12px;
@@ -252,7 +279,9 @@ def main():
             init_db()
             logger.info(f"DB Initialisée en {time.time() - t0:.2f} s")
         except Exception as e:
-            logger.error(f"Erreur critique lors de l'initialisation de la DB : {e}")
+            logger.error(
+                f"Erreur critique lors de l'initialisation de la DB : {e}"
+            )
         st.session_state["db_initialized"] = True
 
     t0 = time.time()
@@ -303,7 +332,9 @@ def main():
                 else None
             )
         except Exception as db_query_error:
-            logger.error(f"Erreur de requête utilisateur en DB : {db_query_error}")
+            logger.error(
+                f"Erreur de requête utilisateur en DB : {db_query_error}"
+            )
 
         if not current_user:
             st.warning("Session expirée ou utilisateur introuvable.")
@@ -379,6 +410,7 @@ def main():
                         else:
                             try:
                                 import bcrypt
+
                                 salt = bcrypt.gensalt()
                                 hashed = bcrypt.hashpw(
                                     nouveau_p.encode("utf-8"), salt
@@ -392,10 +424,6 @@ def main():
                                 db_sec.rollback()
                                 st.error(f"Erreur : {ex}")
             return
-
-        # Commit d'écriture permanente neutralisé pour éliminer la lenteur sur VPS
-        # current_user.derniere_activite = datetime.now(timezone.utc)
-        # db_sec.commit()
 
     except Exception as e:
         db_sec.rollback()
@@ -749,7 +777,7 @@ def main():
         ):
             st.session_state.clear()
             st.query_params.clear()
-            st.success("Déconnexion réussية !")
+            st.success("Déconnexion réussie !")
             st.rerun()
 
     ROUTES = {
@@ -773,7 +801,10 @@ def main():
         "Inscription Élèves": ("views.eleves", "afficher_eleves"),
         "Import Massif Élèves": ("views.import_masse", "afficher_import_masse"),
         "Cartes Scolaires": ("views.cartes_scolaires", "afficher_cartes_scolaires"),
-        "Emploi du temps": ("views.emploi_du_temps", "afficher_emploi_temps"),
+        "Emploi du temps": (
+            "views.emploi_du_temps",
+            "afficher_emploi_du_temps",
+        ),
         "Planification des évaluations": (
             "views.planification",
             "afficher_planification_evaluations",
@@ -846,8 +877,13 @@ def main():
     if menu_option in ROUTES:
         module_path, nom_fonction = ROUTES[menu_option]
         try:
+            importlib.invalidate_caches()
             module = importlib.import_module(module_path)
-            fonction = getattr(module, nom_fonction)
+            if module_path == "views.emploi_du_temps" and not hasattr(
+                module, nom_fonction
+            ):
+                module = importlib.reload(module)
+            fonction = _resoudre_fonction_vue(module, nom_fonction)
             sig = inspect.signature(fonction)
 
             if (

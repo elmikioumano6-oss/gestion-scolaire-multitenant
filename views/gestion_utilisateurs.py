@@ -10,14 +10,15 @@ import pandas as pd
 import streamlit as st
 
 
-def generer_lien_whatsapp_compte(telephone, username, password_clair, role):
+def generer_lien_whatsapp_compte(telephone, username, password_clair, role, school_name="l'établissement"):
     telephone_propre = str(telephone).replace(" ", "").replace("+", "").replace("-", "")
     url_connexion = "https://www.gestionscolairepro.com"
+    nom_ecole = str(school_name or "l'établissement").strip()
     
     if role.lower() == "parent":
         message = (
             "🌟 *Chère Famille, Chers Parents*, 👋\n\n"
-            "Nous avons le plaisir de vous rappeler que votre *Espace Famille* est entièrement actif et sécurisé au sein de notre établissement.\n\n"
+            f"Nous avons le plaisir de vous rappeler que votre *Espace Famille* est entièrement actif et sécurisé au sein de *{nom_ecole}*.\n\n"
             "Restez connectés au parcours scolaire de votre enfant en temps réel : suivez ses notes, son assiduité, son cahier de textes ainsi que l'évolution de ses versements et de sa scolarité.\n\n"
             "🚀 *Connectez-vous dès maintenant pour découvrir votre espace dédié :*\n"
             f"🌐 *Portail* : {url_connexion}\n\n"
@@ -26,21 +27,30 @@ def generer_lien_whatsapp_compte(telephone, username, password_clair, role):
             f"🔒 *Mot de passe provisoire* : `{password_clair}`\n\n"
             "_Par mesure de sécurité, veuillez modifier votre mot de passe dès votre première connexion._\n\n"
             "En cas de besoin, l'administration reste à votre entière disposition.\n\n"
-            "Cordialement,\n*La Direction du CSP RAHMAT-FH*"
+            f"Cordialement,\n*La Direction de {nom_ecole}*"
         )
     else:
         message = (
             "Bonjour 👋\n\n"
-            f"Voici vos accès professionnels pour l'ERP Scolaire (Rôle : {role}).\n\n"
+            f"Voici vos accès professionnels pour l'ERP Scolaire au sein de *{nom_ecole}* (Rôle : {role}).\n\n"
             f"🔗 *Lien de connexion* : {url_connexion}\n"
             f"👤 *Utilisateur* : {username}\n"
             f"🔑 *Mot de passe provisoire* : `{password_clair}`\n\n"
             "Veuillez modifier ce mot de passe lors de votre première connexion.\n\n"
-            "Cordialement,\n*La Direction du CSP RAHMAT-FH*"
+            f"Cordialement,\n*La Direction de {nom_ecole}*"
         )
         
     texte_encode = urllib.parse.quote(message)
     return f"https://wa.me/{telephone_propre}?text={texte_encode}"
+
+
+def _nom_ecole_par_id(db, s_id, fallback="l'établissement"):
+    if not s_id:
+        return fallback
+    ecole = db.query(School).filter(School.id == s_id).first()
+    if ecole and getattr(ecole, "nom", None):
+        return str(ecole.nom).strip()
+    return fallback
 
 
 def generer_mdp_personnalise(nom, telephone):
@@ -81,8 +91,7 @@ def afficher_gestion_utilisateurs():
                 db.rollback()
 
         if school_id:
-            ecole_courante = db.query(School).filter(School.id == school_id).first()
-            school_name = ecole_courante.nom if ecole_courante else st.session_state.get("school_name", "Etablissement")
+            school_name = _nom_ecole_par_id(db, school_id, st.session_state.get("school_name", "Etablissement"))
         else:
             school_name = st.session_state.get("school_name", "Etablissement")
     finally:
@@ -117,7 +126,10 @@ def afficher_gestion_utilisateurs():
                     st.caption("Cliquez sur ce bouton pour convertir automatiquement tous les identifiants parents au format court (ex: famille.nom_prenom) base sur le premier mot du nom et du prenom.")
                     if st.button("Raccourcir et nettoyer tous les identifiants parents", type="secondary"):
                         try:
-                            comptes_parents = db.query(User).filter(User.role == "parent").all()
+                            q_parents = db.query(User).filter(User.role == "parent")
+                            if not is_super_admin and school_id:
+                                q_parents = q_parents.filter(User.school_id == school_id)
+                            comptes_parents = q_parents.all()
                             nb_modifies = 0
                             for cp in comptes_parents:
                                 eleve_lie = None
@@ -233,8 +245,15 @@ def afficher_gestion_utilisateurs():
                                 db.commit()
                                 
                                 if tel_existant:
-                                    lien_wa_ex = generer_lien_whatsapp_compte(tel_existant, u_cible.username, nouveau_mdp_temp, u_cible.role)
-                                    st.success(f"Mot de passe reinitialise pour **{u_cible.username}** !")
+                                    nom_ecole_cible = _nom_ecole_par_id(db, u_cible.school_id, school_name)
+                                    lien_wa_ex = generer_lien_whatsapp_compte(
+                                        tel_existant,
+                                        u_cible.username,
+                                        nouveau_mdp_temp,
+                                        u_cible.role,
+                                        school_name=nom_ecole_cible,
+                                    )
+                                    st.success(f"Mot de passe reinitialise pour **{u_cible.username}** ({nom_ecole_cible}) !")
                                     st.info(f"Nouveau MDP provisoire : `{nouveau_mdp_temp}`")
                                     st.link_button("📲 Cliquer pour envoyer sur WhatsApp", lien_wa_ex, type="primary")
                                 else:
@@ -249,7 +268,10 @@ def afficher_gestion_utilisateurs():
                         st.caption("Cet outil liste tous les comptes parents, met à jour leurs mots de passe provisoires (règle automatique) et génère un tableau avec leurs liens d'envoi WhatsApp en un clic.")
                         
                         if st.button("🔄 Préparer la liste de tous les parents", type="secondary"):
-                            parents_tous = db.query(User).filter(User.role == "parent").all()
+                            q_p_grp = db.query(User).filter(User.role == "parent")
+                            if not is_super_admin and school_id:
+                                q_p_grp = q_p_grp.filter(User.school_id == school_id)
+                            parents_tous = q_p_grp.all()
                             liste_apercu = []
                             for p in parents_tous:
                                 el = None
@@ -267,7 +289,14 @@ def afficher_gestion_utilisateurs():
                                     p.changer_mdp_requis = True
                                     db.commit()
                                     
-                                    lien_w = generer_lien_whatsapp_compte(tel_p, p.username, mdp_gen, p.role)
+                                    nom_ecole_p = _nom_ecole_par_id(db, p.school_id, school_name)
+                                    lien_w = generer_lien_whatsapp_compte(
+                                        tel_p,
+                                        p.username,
+                                        mdp_gen,
+                                        p.role,
+                                        school_name=nom_ecole_p,
+                                    )
                                     liste_apercu.append({
                                         "Utilisateur": p.username,
                                         "Élève / Nom": nom_p,
@@ -315,11 +344,18 @@ def afficher_gestion_utilisateurs():
 
             if st.session_state.get("dernier_compte_cree"):
                 compte = st.session_state["dernier_compte_cree"]
-                st.success(f"Le compte de **{compte['username']}** ({compte['role']}) a ete cree avec succes !")
+                nom_ecole_msg = compte.get("school_name") or school_name
+                st.success(f"Le compte de **{compte['username']}** ({compte['role']}) a ete cree avec succes pour **{nom_ecole_msg}** !")
                 st.info(f"**Identifiant** : `{compte['username']}`\n\n**Mot de passe** : `{compte['password']}`")
                 
                 if compte['telephone']:
-                    lien_wa = generer_lien_whatsapp_compte(compte['telephone'], compte['username'], compte['password'], compte['role'])
+                    lien_wa = generer_lien_whatsapp_compte(
+                        compte['telephone'],
+                        compte['username'],
+                        compte['password'],
+                        compte['role'],
+                        school_name=nom_ecole_msg,
+                    )
                     st.link_button("📲 Envoyer immédiatement les accès par WhatsApp", lien_wa, type="primary")
                 else:
                     st.warning("Aucun numero de telephone n'a ete renseigne pour ce compte.")
@@ -431,12 +467,14 @@ def afficher_gestion_utilisateurs():
                                 st.error(f"Un utilisateur avec le nom '{nouveau_user.strip()}' existe deja.")
                             else:
                                 try:
+                                    target_school_id = school_id or 1
+                                    target_school_name = _nom_ecole_par_id(db, target_school_id, school_name)
                                     hashed_pwd = bcrypt.hashpw(mot_de_passe.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
                                     nouvel_u = User(
                                         username=nouveau_user.strip(),
                                         password=hashed_pwd,
                                         role=role_attribue,
-                                        school_id=school_id or 1,
+                                        school_id=target_school_id,
                                         enseignant_id=enseignant_lie_id,
                                         changer_mdp_requis=True
                                     )
@@ -462,7 +500,8 @@ def afficher_gestion_utilisateurs():
                                         "username": nouveau_user.strip(),
                                         "password": mot_de_passe.strip(),
                                         "role": role_attribue,
-                                        "telephone": telephone_compte.strip() if telephone_compte else None
+                                        "telephone": telephone_compte.strip() if telephone_compte else None,
+                                        "school_name": target_school_name,
                                     }
                                     if "temp_gen_pwd" in st.session_state:
                                         st.session_state["temp_gen_pwd"] = ""

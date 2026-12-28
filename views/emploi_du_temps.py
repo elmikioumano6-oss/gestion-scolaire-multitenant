@@ -1,4 +1,5 @@
 from datetime import datetime
+import html
 import unicodedata
 import pandas as pd
 import streamlit as st
@@ -10,9 +11,6 @@ try:
     from database.models import Enseignant
 except ImportError:
     Enseignant = None
-
-ENTETE_OFFICIEL = "CSP RAHMAT-FH/2026-2027"
-PIED_OFFICIEL = "EXCELLENCE-PERSEVERANCE-REUSSITE"
 
 
 def _normaliser_texte(texte):
@@ -68,6 +66,50 @@ def _extraire_elements_liste(valeur):
     else:
         morceaux = str(valeur).replace(";", ",").replace("|", ",").split(",")
     return [m.strip() for m in morceaux if m and m.strip()]
+
+
+def _resoudre_branding_ecole(ecole_courante, school_name):
+    nom_clean = str(
+        (getattr(ecole_courante, "nom", None) if ecole_courante else None)
+        or school_name
+        or "ÉTABLISSEMENT"
+    ).strip()
+
+    annee_scolaire = ""
+    if ecole_courante:
+        for attr in ("annee_scolaire", "annee_academique", "session_active"):
+            val = getattr(ecole_courante, attr, None)
+            if val and str(val).strip():
+                annee_scolaire = str(val).strip()
+                break
+    if not annee_scolaire:
+        now = datetime.now()
+        annee_scolaire = (
+            f"{now.year}-{now.year + 1}" if now.month >= 7 else f"{now.year - 1}-{now.year}"
+        )
+
+    devise_db = ""
+    if ecole_courante:
+        for attr in ("devise", "slogan", "motto", "devise_ecole"):
+            val = getattr(ecole_courante, attr, None)
+            if val and str(val).strip():
+                devise_db = str(val).strip()
+                break
+
+    if not devise_db:
+        devise_db = (
+            st.session_state.get("school_devise")
+            or st.session_state.get("devise_ecole")
+            or ""
+        )
+
+    if not devise_db:
+        if "rahmat" in _normaliser_texte(nom_clean):
+            devise_db = "EXCELLENCE-PERSEVERANCE-REUSSITE"
+        else:
+            devise_db = f"DEVISE — {nom_clean.upper()}"
+
+    return f"{nom_clean.upper()}/{annee_scolaire}", str(devise_db).strip().upper()
 
 
 def _resoudre_enseignant_et_contact(enseignants_ecole, classe_nom, matiere_nom):
@@ -127,6 +169,8 @@ def _construire_html_grille(
     etablissement="",
     date_edition="",
     format_papier="A3",
+    entete_officiel="",
+    pied_officiel="",
 ):
     h_th = "5px 3px" if compact else "8px 6px"
     h_td = "3px 3px" if compact else "7px 6px"
@@ -139,6 +183,11 @@ def _construire_html_grille(
     fmt_clean = "A4" if str(format_papier).upper() == "A4" else "A3"
     page_size = f"{fmt_clean} landscape"
 
+    entete_safe = html.escape(entete_officiel or etablissement or "ÉTABLISSEMENT")
+    pied_safe = html.escape(pied_officiel or "")
+    titre_safe = html.escape(titre_impression or "")
+    meta_parts = [html.escape(p) for p in [etablissement, date_edition] if p]
+
     btn_print_html = (
         "<div class='no-print' style='text-align:right; margin-bottom:6px;'>"
         "<button type='button' onclick='window.print()' "
@@ -147,7 +196,6 @@ def _construire_html_grille(
         f"🖨️ Imprimer cette grille ({fmt_clean} Paysage — 1 page)</button></div>"
     )
 
-    meta_parts = [p for p in [etablissement, date_edition] if p]
     sous_titre_html = (
         f"<div style='font-size:10px; color:#334155; margin-top:2px;'>{' — '.join(meta_parts)}</div>"
         if meta_parts
@@ -155,14 +203,16 @@ def _construire_html_grille(
     )
     entete_doc = (
         "<div class='doc-header' style='border-bottom:1.5px solid #3b82f6; padding-bottom:5px; margin-bottom:6px;'>"
-        f"<div class='doc-org' style='font-size:11px; font-weight:800; letter-spacing:0.6px; color:#60a5fa;'>{ENTETE_OFFICIEL}</div>"
-        f"<h3 style='margin:2px 0 0 0; font-size:13px;'>{titre_impression}</h3>"
+        f"<div class='doc-org' style='font-size:11px; font-weight:800; letter-spacing:0.6px; color:#60a5fa;'>{entete_safe}</div>"
+        f"<h3 style='margin:2px 0 0 0; font-size:13px;'>{titre_safe}</h3>"
         f"{sous_titre_html}</div>"
     )
     pied_doc = (
         "<div class='doc-footer' style='border-top:1.5px solid #3b82f6; padding-top:5px; margin-top:8px; "
         "text-align:center; font-size:10.5px; font-weight:800; letter-spacing:1.2px; color:#93c5fd;'>"
-        f"{PIED_OFFICIEL}</div>"
+        f"{pied_safe}</div>"
+        if pied_safe
+        else ""
     )
 
     lignes_css = [
@@ -212,7 +262,14 @@ def _construire_html_grille(
 
 
 def _rendre_grille_matricielle_cycle(
-    db, ecole_active_id, cycle_cible, jours_ordre, creneaux_horaires, school_name=""
+    db,
+    ecole_active_id,
+    cycle_cible,
+    jours_ordre,
+    creneaux_horaires,
+    school_name="",
+    entete_officiel="",
+    pied_officiel="",
 ):
     if not cycle_cible:
         st.warning("⚠️ Aucun cycle actif n'est sélectionné.")
@@ -237,8 +294,8 @@ def _rendre_grille_matricielle_cycle(
         return
 
     st.markdown(
-        f'<div class="edt-banner-top">{ENTETE_OFFICIEL}</div>'
-        f'<h4 class="tab-title">🗓️ Grille Matricielle Globale — Cycle : {cycle_cible}</h4>',
+        f'<div class="edt-banner-top">{html.escape(entete_officiel)}</div>'
+        f'<h4 class="tab-title">🗓️ Grille Matricielle Globale — Cycle : {html.escape(str(cycle_cible))}</h4>',
         unsafe_allow_html=True,
     )
     st.caption(
@@ -321,10 +378,10 @@ def _rendre_grille_matricielle_cycle(
         st.download_button(
             label=f"📥 Exporter la Grille Globale {cycle_cible} (CSV)",
             data=csv_cycle,
-            file_name=f"grille_matricielle_{_normaliser_texte(cycle_cible)}.csv",
+            file_name=f"grille_matricielle_s{ecole_active_id}_{_normaliser_texte(cycle_cible)}.csv",
             mime="text/csv",
             use_container_width=True,
-            key=f"dl_grille_matricielle_{_normaliser_texte(cycle_cible)}",
+            key=f"dl_grille_matricielle_s{ecole_active_id}_{_normaliser_texte(cycle_cible)}",
         )
     with col_g2:
         format_papier = st.selectbox(
@@ -332,14 +389,14 @@ def _rendre_grille_matricielle_cycle(
             options=["A3", "A4"],
             index=0,
             label_visibility="collapsed",
-            key=f"fmt_papier_cycle_{_normaliser_texte(cycle_cible)}",
+            key=f"fmt_papier_cycle_s{ecole_active_id}_{_normaliser_texte(cycle_cible)}",
         )
 
     st.markdown("---")
 
     headers_classes = (
         "<th>Jour</th><th>Heure / Créneau</th>"
-        + "".join(f"<th>{cls_nom}</th>" for cls_nom in noms_classes_cycle)
+        + "".join(f"<th>{html.escape(cls_nom)}</th>" for cls_nom in noms_classes_cycle)
     )
     tbody_html = ""
 
@@ -348,9 +405,9 @@ def _rendre_grille_matricielle_cycle(
             tbody_html += "<tr>"
             if idx_h == 0:
                 tbody_html += (
-                    f"<td rowspan='{len(heures_actives)}' class='jour-col'>{j}</td>"
+                    f"<td rowspan='{len(heures_actives)}' class='jour-col'>{html.escape(j)}</td>"
                 )
-            tbody_html += f"<td class='heure-col'>{h}</td>"
+            tbody_html += f"<td class='heure-col'>{html.escape(h)}</td>"
 
             for cls_nom in noms_classes_cycle:
                 entries = matrice.get((j, h, cls_nom), [])
@@ -358,12 +415,12 @@ def _rendre_grille_matricielle_cycle(
                     blocs = []
                     for e in entries:
                         prof_txt = (
-                            f"<div class='prof-txt'>👨‍🏫 {e['enseignant']}</div>"
+                            f"<div class='prof-txt'>👨‍🏫 {html.escape(e['enseignant'])}</div>"
                             if e["enseignant"]
                             else ""
                         )
                         blocs.append(
-                            f"<div class='mat-txt'>📖 {e['matiere']}</div>{prof_txt}"
+                            f"<div class='mat-txt'>📖 {html.escape(e['matiere'])}</div>{prof_txt}"
                         )
                     tbody_html += f"<td>{'<hr class=\"cell-sep\">'.join(blocs)}</td>"
                 else:
@@ -379,14 +436,16 @@ def _rendre_grille_matricielle_cycle(
         etablissement=school_name,
         date_edition=date_edition_str,
         format_papier=format_papier,
+        entete_officiel=entete_officiel,
+        pied_officiel=pied_officiel,
     )
     hauteur_estimee = max(440, min(980, 150 + len(jours_actifs) * len(heures_actives) * 44))
     components.html(html_grille_cycle, height=hauteur_estimee, scrolling=True)
-    st.markdown(f'<div class="edt-footer-bar">{PIED_OFFICIEL}</div>', unsafe_allow_html=True)
 
 
 def afficher_emploi_du_temps():
-    st.markdown("""
+    st.markdown(
+        """
         <style>
         .edt-banner-top {
             font-size: 0.90rem;
@@ -430,22 +489,15 @@ def afficher_emploi_du_temps():
             color: #93c5fd;
         }
         </style>
-    """, unsafe_allow_html=True)
-
-    st.markdown(
-        f'<div class="edt-banner-top">{ENTETE_OFFICIEL}</div>'
-        "## 🕒 Gestion et Grille Matricielle des Emplois du Temps",
+        """,
         unsafe_allow_html=True,
     )
-    st.markdown("Saisissez et consultez les emplois du temps de manière fluide et rapide sous forme de grille interactive.")
-    st.markdown("---")
 
     school_id = st.session_state.get("school_id")
     is_super_admin = st.session_state.get("is_super_admin", False)
 
     if not school_id and not is_super_admin:
         st.warning("⚠️ Veuillez vous connecter pour accéder à cette section.")
-        st.markdown(f'<div class="edt-footer-bar">{PIED_OFFICIEL}</div>', unsafe_allow_html=True)
         return
 
     db = SessionLocal()
@@ -463,14 +515,33 @@ def afficher_emploi_du_temps():
             else st.session_state.get("school_name", "Établissement")
         )
 
+        entete_officiel, pied_officiel = _resoudre_branding_ecole(
+            ecole_courante, school_name
+        )
+
+        st.markdown(
+            f'<div class="edt-banner-top">{html.escape(entete_officiel)}</div>'
+            "## 🕒 Gestion et Grille Matricielle des Emplois du Temps",
+            unsafe_allow_html=True,
+        )
+        st.markdown(
+            "Saisissez et consultez les emplois du temps de manière fluide et rapide sous forme de grille interactive."
+        )
+        st.markdown("---")
+
         classes_q = db.query(Classe).filter(Classe.school_id == ecole_active_id)
         if hasattr(Classe, "deleted_at"):
             classes_q = classes_q.filter(Classe.deleted_at.is_(None))
         classes_query = classes_q.all()
 
         if not classes_query:
-            st.warning(f"⚠️ Aucune classe n'est configurée dans l'établissement **{school_name}**.")
-            st.markdown(f'<div class="edt-footer-bar">{PIED_OFFICIEL}</div>', unsafe_allow_html=True)
+            st.warning(
+                f"⚠️ Aucune classe n'est configurée dans l'établissement **{school_name}**."
+            )
+            st.markdown(
+                f'<div class="edt-footer-bar">{html.escape(pied_officiel)}</div>',
+                unsafe_allow_html=True,
+            )
             return
 
         cycle_actif_sidebar = st.session_state.get("cycle_actif")
@@ -487,12 +558,12 @@ def afficher_emploi_du_temps():
         card_html = (
             '<div class="edt-card">'
             '<div style="font-size: 3.5rem; margin-right: 25px;">🕒</div>'
-            '<div>'
-            f'<div style="font-size: 0.85rem; font-weight: 700; letter-spacing: 0.8px; color: #dbeafe;">{ENTETE_OFFICIEL}</div>'
-            f'<h2>Emploi du Temps — {school_name}</h2>'
-            '<p>Édition rapide par grille matricielle et consultation officielle</p>'
-            '</div>'
-            '</div>'
+            "<div>"
+            f'<div style="font-size: 0.85rem; font-weight: 700; letter-spacing: 0.8px; color: #dbeafe;">{html.escape(entete_officiel)}</div>'
+            f"<h2>Emploi du Temps — {html.escape(school_name)}</h2>"
+            "<p>Édition rapide par grille matricielle et consultation officielle</p>"
+            "</div>"
+            "</div>"
         )
         st.markdown(card_html, unsafe_allow_html=True)
 
@@ -501,9 +572,9 @@ def afficher_emploi_du_temps():
         classe_selectionnee = st.selectbox(
             "Choisir une classe",
             noms_classes,
-            key=f"edt_admin_classe_select_{cycle_norm or 'all'}",
+            key=f"edt_admin_classe_select_s{ecole_active_id}_{cycle_norm or 'all'}",
         )
-        st.markdown('</div>', unsafe_allow_html=True)
+        st.markdown("</div>", unsafe_allow_html=True)
 
         classe_obj = next(
             (c for c in classes_disponibles if c.libelle == classe_selectionnee), None
@@ -519,17 +590,21 @@ def afficher_emploi_du_temps():
                 "12h30 - 13h30",
                 "13h30 - 14h30",
             ]
-            cycle_cible = cycle_actif_sidebar or getattr(classe_obj, "cycle", None) or "Collège"
+            cycle_cible = (
+                cycle_actif_sidebar or getattr(classe_obj, "cycle", None) or "Collège"
+            )
 
-            tab_saisie_grille, tab_consultation, tab_grille_cycle = st.tabs([
-                "✏️ Grille de Saisie Interactive",
-                "📊 Consultation & Exportation",
-                f"🗓️ Grille Matricielle Globale ({cycle_cible})",
-            ])
+            tab_saisie_grille, tab_consultation, tab_grille_cycle = st.tabs(
+                [
+                    "✏️ Grille de Saisie Interactive",
+                    "📊 Consultation & Exportation",
+                    f"🗓️ Grille Matricielle Globale ({cycle_cible})",
+                ]
+            )
 
             with tab_saisie_grille:
                 st.markdown(
-                    f'<h4 class="tab-title">✏️ Édition directe de l’Emploi du Temps — Classe : {classe_selectionnee}</h4>',
+                    f'<h4 class="tab-title">✏️ Édition directe de l’Emploi du Temps — Classe : {html.escape(classe_selectionnee)}</h4>',
                     unsafe_allow_html=True,
                 )
                 st.markdown(
@@ -561,10 +636,15 @@ def afficher_emploi_du_temps():
                     df_editable,
                     use_container_width=True,
                     num_rows="fixed",
-                    key=f"editor_edt_{classe_selectionnee}",
+                    key=f"editor_edt_s{ecole_active_id}_{classe_obj.id}",
                 )
 
-                if st.button("💾 Enregistrer toute la grille", type="primary", use_container_width=True):
+                if st.button(
+                    "💾 Enregistrer toute la grille",
+                    type="primary",
+                    use_container_width=True,
+                    key=f"save_edt_s{ecole_active_id}_{classe_obj.id}",
+                ):
                     enseignants_ecole = []
                     if Enseignant is not None:
                         ens_q = db.query(Enseignant).filter(
@@ -584,7 +664,11 @@ def afficher_emploi_du_temps():
                         heure_creneau = row["Heure / Créneau"]
                         for jour in jours_ordre:
                             val_matiere = str(row.get(jour, "")).strip()
-                            if val_matiere and val_matiere != "-" and val_matiere.lower() != "nan":
+                            if (
+                                val_matiere
+                                and val_matiere != "-"
+                                and val_matiere.lower() != "nan"
+                            ):
                                 nom_prof, contact_prof = _resoudre_enseignant_et_contact(
                                     enseignants_ecole, classe_selectionnee, val_matiere
                                 )
@@ -608,7 +692,7 @@ def afficher_emploi_du_temps():
 
             with tab_consultation:
                 st.markdown(
-                    f'<h4 class="tab-title">📊 Consultation & Exportation — Classe : {classe_selectionnee}</h4>',
+                    f'<h4 class="tab-title">📊 Consultation & Exportation — Classe : {html.escape(classe_selectionnee)}</h4>',
                     unsafe_allow_html=True,
                 )
 
@@ -623,15 +707,16 @@ def afficher_emploi_du_temps():
                 )
 
                 if edt_list:
-                    data_brute = []
-                    for e in edt_list:
-                        data_brute.append({
+                    data_brute = [
+                        {
                             "Jour": getattr(e, "jour", "—"),
                             "Heure": getattr(e, "heure", "—"),
                             "Matière": getattr(e, "matiere", "—"),
                             "Enseignant": getattr(e, "enseignant", "—"),
                             "Contact": getattr(e, "contact", "—"),
-                        })
+                        }
+                        for e in edt_list
+                    ]
                     df_brut = pd.DataFrame(data_brute)
 
                     col_e1, col_e2 = st.columns(2)
@@ -640,16 +725,16 @@ def afficher_emploi_du_temps():
                         st.download_button(
                             label="📥 Exporter en CSV",
                             data=csv_data,
-                            file_name=f"emploi_du_temps_{classe_selectionnee}.csv",
+                            file_name=f"emploi_du_temps_s{ecole_active_id}_{classe_selectionnee}.csv",
                             mime="text/csv",
                             use_container_width=True,
-                            key=f"dl_edt_classe_{classe_selectionnee}",
+                            key=f"dl_edt_classe_s{ecole_active_id}_{classe_obj.id}",
                         )
                     with col_e2:
                         if st.button(
                             "🖨️ Imprimer / PDF",
                             use_container_width=True,
-                            key=f"btn_print_classe_{classe_selectionnee}",
+                            key=f"btn_print_classe_s{ecole_active_id}_{classe_obj.id}",
                         ):
                             st.info(
                                 "💡 Utilisez le bouton **Imprimer cette grille** dans le tableau ci-dessous ou le raccourci **Ctrl + P**."
@@ -675,11 +760,11 @@ def afficher_emploi_du_temps():
                                 mat = getattr(match_cours, "matiere", "—")
                                 prof = getattr(match_cours, "enseignant", "")
                                 prof_html = (
-                                    f"<br><span style='font-size:0.75rem; color:#94a3b8;'>👨‍🏫 {prof}</span>"
+                                    f"<br><span style='font-size:0.75rem; color:#94a3b8;'>👨‍🏫 {html.escape(str(prof))}</span>"
                                     if prof
                                     else ""
                                 )
-                                ligne[j] = f"📖 {mat}{prof_html}"
+                                ligne[j] = f"📖 {html.escape(str(mat))}{prof_html}"
                             else:
                                 ligne[j] = "—"
                         grille_data.append(ligne)
@@ -687,7 +772,7 @@ def afficher_emploi_du_temps():
                     if grille_data:
                         df_grille = pd.DataFrame(grille_data)
                         headers_html = "".join(
-                            [f"<th>{col}</th>" for col in df_grille.columns]
+                            f"<th>{html.escape(str(col))}</th>" for col in df_grille.columns
                         )
                         lignes_html = ""
                         for _, row in df_grille.iterrows():
@@ -696,7 +781,7 @@ def afficher_emploi_du_temps():
                                 val = row[col]
                                 if col == "Heure / Créneau":
                                     ligne_tr += (
-                                        f"<td style='font-weight: 600; background-color: #1e293b; color: #60a5fa;'>{val}</td>"
+                                        f"<td style='font-weight: 600; background-color: #1e293b; color: #60a5fa;'>{html.escape(str(val))}</td>"
                                     )
                                 else:
                                     ligne_tr += (
@@ -705,7 +790,9 @@ def afficher_emploi_du_temps():
                             ligne_tr += "</tr>"
                             lignes_html += ligne_tr
 
-                        date_edition_cls = f"Édité le {datetime.now().strftime('%d/%m/%Y à %H:%M')}"
+                        date_edition_cls = (
+                            f"Édité le {datetime.now().strftime('%d/%m/%Y à %H:%M')}"
+                        )
                         html_grille = _construire_html_grille(
                             headers_html,
                             lignes_html,
@@ -714,6 +801,8 @@ def afficher_emploi_du_temps():
                             etablissement=school_name,
                             date_edition=date_edition_cls,
                             format_papier="A4",
+                            entete_officiel=entete_officiel,
+                            pied_officiel=pied_officiel,
                         )
                         components.html(html_grille, height=410, scrolling=True)
 
@@ -733,18 +822,20 @@ def afficher_emploi_du_temps():
                     jours_ordre,
                     creneaux_horaires,
                     school_name=school_name,
+                    entete_officiel=entete_officiel,
+                    pied_officiel=pied_officiel,
                 )
         else:
             st.warning("⚠️ Veuillez sélectionner une classe valide.")
 
-        st.markdown(f'<div class="edt-footer-bar">{PIED_OFFICIEL}</div>', unsafe_allow_html=True)
-
-    except Exception as e:
-        st.error(f"⚠️ Une erreur est survenue lors du chargement de l'emploi du temps : {e}")
-        st.markdown(f'<div class="edt-footer-bar">{PIED_OFFICIEL}</div>', unsafe_allow_html=True)
+        st.markdown(
+            f'<div class="edt-footer-bar">{html.escape(pied_officiel)}</div>',
+            unsafe_allow_html=True,
+        )
     finally:
         db.close()
 
 
-afficher_emploi_temps = afficher_emploi_du_temps
 run = afficher_emploi_du_temps
+main = afficher_emploi_du_temps
+render = afficher_emploi_du_temps

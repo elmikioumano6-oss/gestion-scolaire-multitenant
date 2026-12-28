@@ -578,4 +578,3 @@ def afficher_presence():
         db.close()
 
 afficher_gestion_presence = afficher_presence
-afficher_presence = afficher_presence

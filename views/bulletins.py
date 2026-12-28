@@ -1,6 +1,8 @@
 import base64
 from datetime import datetime
+import mimetypes
 import os
+import re
 import unicodedata
 from database.db_config import SessionLocal
 from database.models import ActivityLog, Classe, Eleve, Matiere, Note, School
@@ -23,6 +25,136 @@ def _normaliser_texte(texte):
     return " ".join(sans_accent.lower().replace("-", " ").replace("_", " ").split())
 
 
+def _resoudre_logo_ecole_b64(ecole, school_id, nom_ecole="", code_ecole=""):
+    """Retourne (mime, base64) du logo propre à school_id sans fuite vers CSP RAHMAT-FH."""
+    if ecole:
+        for attr in ("logo_base64", "logo_data_uri"):
+            val = getattr(ecole, attr, None)
+            if val and str(val).strip():
+                s = str(val).strip()
+                if s.startswith("data:"):
+                    entete, _, donnees = s.partition(",")
+                    mime = entete.split(";")[0].replace("data:", "") or "image/png"
+                    return mime, donnees
+                return "image/png", s
+
+        for attr in ("logo_url", "logo_path", "logo"):
+            val = getattr(ecole, attr, None)
+            if val and str(val).strip():
+                s = str(val).strip()
+                if s.startswith("data:"):
+                    entete, _, donnees = s.partition(",")
+                    mime = entete.split(";")[0].replace("data:", "") or "image/png"
+                    return mime, donnees
+                if os.path.exists(s) and os.path.basename(s).lower() != "logo_actif_ecole.png":
+                    mime = mimetypes.guess_type(s)[0] or "image/png"
+                    b64 = get_image_base64(s)
+                    if b64:
+                        return mime, b64
+
+    candidats_directs = {
+        1: ["Logo CSP-RAHMAT-FH.png"],
+        2: ["Logo L'ETOILE DU SUCCES.png"],
+        4: ["Logo CSP LE CHALLENGE.png"],
+        15: ["logo_ACADEMIE-ROYALE.png"],
+    }
+
+    candidats = []
+    if school_id in candidats_directs:
+        candidats.extend(candidats_directs[school_id])
+
+    if school_id is not None:
+        for ext in (".png", ".jpg", ".jpeg", ".webp"):
+            candidats.append(f"logo_{school_id}{ext}")
+
+    tokens = [
+        re.sub(r"[^a-z0-9]", "", _normaliser_texte(v))
+        for v in (code_ecole, nom_ecole)
+        if v
+    ]
+    tokens = [t for t in tokens if len(t) > 2]
+
+    try:
+        fichiers = sorted(os.listdir("."))
+    except OSError:
+        fichiers = []
+
+    for fichier in fichiers:
+        bas = fichier.lower()
+        if bas == "logo_actif_ecole.png":
+            continue
+        if not bas.endswith((".png", ".jpg", ".jpeg", ".webp")):
+            continue
+        norm_f = re.sub(r"[^a-z0-9]", "", _normaliser_texte(fichier))
+        if school_id != 1 and "rahmat" in norm_f:
+            continue
+        if any(t in norm_f for t in tokens):
+            candidats.append(fichier)
+
+    for chemin in candidats:
+        if chemin and os.path.exists(chemin):
+            mime = mimetypes.guess_type(chemin)[0] or "image/png"
+            b64 = get_image_base64(chemin)
+            if b64:
+                return mime, b64
+
+    return "image/png", ""
+
+
+EXCLUSIONS_BULLETIN_MATIERES = {
+    1: {
+        "aliases": ("rahmat",),
+        "classes": ("3e", "3eme", "troisieme"),
+        "matieres": ("economie familiale", "economie familiale et sociale"),
+    },
+    2: {
+        "aliases": ("etoile du succes",),
+        "classes": (
+            "3e",
+            "3eme",
+            "troisieme",
+            "tle a",
+            "terminale a",
+            "tle d",
+            "terminale d",
+        ),
+        "matieres": (
+            "ei",
+            "etude islamique",
+            "etudes islamiques",
+            "instruction islamique",
+        ),
+    },
+}
+
+
+def _est_matiere_exclue_bulletin(school_id, nom_ecole, classe_norm, nom_m_norm):
+    nom_ecole_norm = _normaliser_texte(nom_ecole)
+    regle = EXCLUSIONS_BULLETIN_MATIERES.get(school_id)
+    if not regle:
+        for candidate in EXCLUSIONS_BULLETIN_MATIERES.values():
+            if any(alias in nom_ecole_norm for alias in candidate["aliases"]):
+                regle = candidate
+                break
+    if not regle:
+        return False
+
+    classe_match = any(
+        classe_norm == c
+        or classe_norm.startswith(c + " ")
+        or re.search(rf"\b{re.escape(c)}\b", classe_norm) is not None
+        for c in regle["classes"]
+    )
+    if not classe_match:
+        return False
+
+    tokens_m = set(nom_m_norm.split())
+    return any(
+        (m in tokens_m if len(m) <= 3 else m in nom_m_norm)
+        for m in regle["matieres"]
+    )
+
+
 def afficher_bulletins(niveau_actif="Collège"):
     school_id = st.session_state.get("school_id")
     is_super_admin = st.session_state.get("is_super_admin", False)
@@ -38,14 +170,17 @@ def afficher_bulletins(niveau_actif="Collège"):
         ecole_active_id = school_id if school_id else target_school_id
 
         nom_ecole = "COMPLEXE SCOLAIRE PRIVE RAHMAT-FH"
+        code_ecole = ""
         devise_ecole = "Excellence - Persévérance - Réussite"
         adresse_ecole = "QUARTIER AEROPORT NIAMEY-NIGER"
         contacts_ecole = "TEL : 99 79 71 63 / 97 32 77 52 / 92 53 27 10"
+        ecole = None
 
         if ecole_active_id:
             ecole = db.query(School).filter(School.id == ecole_active_id).first()
             if ecole:
                 nom_ecole = (ecole.nom or nom_ecole).upper()
+                code_ecole = getattr(ecole, "code", "") or ""
                 devise_ecole = getattr(ecole, "devise", devise_ecole) or devise_ecole
                 adresse_ecole = (getattr(ecole, "adresse", adresse_ecole) or adresse_ecole).upper()
                 contacts_ecole = getattr(ecole, "contacts", contacts_ecole) or contacts_ecole
@@ -175,14 +310,8 @@ def afficher_bulletins(niveau_actif="Collège"):
 
         matieres = matieres_query.all()
 
-        # Exclusion de l'Économie Familiale en classe de 3e
+        # --- Règles d'exclusion par établissement et par classe ---
         classe_norm = _normaliser_texte(classe_choisie)
-        is_troisieme = (
-            classe_norm.startswith("3 ")
-            or classe_norm.startswith("3e")
-            or classe_norm.startswith("3eme")
-            or "troisieme" in classe_norm
-        )
 
         matieres_filtrees = []
         cles_matieres_vues = set()
@@ -190,7 +319,9 @@ def afficher_bulletins(niveau_actif="Collège"):
             nom_m_norm = _normaliser_texte(get_label(m))
             if not nom_m_norm:
                 continue
-            if is_troisieme and ("economie familiale" in nom_m_norm or "familiale et sociale" in nom_m_norm):
+            if _est_matiere_exclue_bulletin(
+                ecole_active_id, nom_ecole, classe_norm, nom_m_norm
+            ):
                 continue
             if nom_m_norm not in cles_matieres_vues:
                 cles_matieres_vues.add(nom_m_norm)
@@ -389,9 +520,11 @@ def afficher_bulletins(niveau_actif="Collège"):
             in ["F", "FÉMININ", "FEMININ", "FILLE"]
         )
 
-        logo_b64 = get_image_base64("Logo CSP-RAHMAT-FH.png")
+        logo_mime, logo_b64 = _resoudre_logo_ecole_b64(
+            ecole, ecole_active_id, nom_ecole, code_ecole
+        )
         logo_img_tag = (
-            f'<img src="data:image/png;base64,{logo_b64}" style="max-height: 40px; max-width: 40px; object-fit: contain;" />'
+            f'<img src="data:{logo_mime};base64,{logo_b64}" style="max-height: 40px; max-width: 40px; object-fit: contain;" />'
             if logo_b64
             else "<b>LOGO</b>"
         )
@@ -693,81 +826,81 @@ def afficher_bulletins(niveau_actif="Collège"):
                                 </tbody>
                             </table>
 
-                            <div style="border: 1px solid #000080; background-color: #000080; color: #FFFFFF; padding: 6px; text-align: center; font-size: 0.8rem; margin-bottom: 6px;">
-                                <div style="display: flex; justify-content: space-around; font-weight: bold;">
+                            {recap_annuel_html}
+
+                            <div style="border: 1px solid #000080; background-color: #000080; color: #FFFFFF; padding: 5px 8px; font-size: 0.8rem;">
+                                <div style="display: flex; justify-content: space-between; font-weight: bold;">
                                     <span>Total de la période</span>
                                     <span>{total_coef:g}</span>
-                                    <span>{total_moyen_coef:.2f} sur {total_coef * 20:g}</span>
+                                    <span>{total_moyen_coef:.2f} sur {total_coef * 20:.2f}</span>
                                 </div>
-                                <div style="display: flex; justify-content: space-around; margin-top: 3px; font-weight: bold; border-top: 1px solid #334155; padding-top: 3px;">
+                                <div style="display: flex; justify-content: space-between; margin-top: 2px;">
                                     <span>Moyenne Périodique</span>
-                                    <span style="color: #FBBF24;">{moy_eleve:.2f} sur 20</span>
+                                    <span style="color: #FACC15; font-weight: bold;">{moy_eleve:.2f} sur 20</span>
                                 </div>
                             </div>
 
-                            {recap_annuel_html}
-
-                            <div style="display: grid; grid-template-columns: 1.4fr 1.2fr 1.3fr 1fr; border: 1px solid #000080; font-size: 0.75rem; margin-bottom: 6px; background: #FFFFFF;">
-                                <div style="border-right: 1px solid #000080; padding: 6px; line-height: 1.4;">
-                                    <b style="text-decoration: underline; display: block; text-align: center; margin-bottom: 3px; color: #000080;">Travail de la Classe</b>
+                            <div style="display: flex; justify-content: space-between; border: 1px solid #000080; border-top: none; padding: 6px 8px; font-size: 0.75rem; margin-bottom: 10px;">
+                                <div style="width: 24%;">
+                                    <b><u>Travail de la Classe</u></b><br>
                                     Conduite classe : {conduite_classe_val:.2f}<br>
                                     Moyenne classe : {moy_classe_val:.2f}<br>
                                     Plus Forte : {max_moy_val:.2f}<br>
                                     Plus Faible : {min_moy_val:.2f}<br>
-                                    Nb Moyennes : {sum(1 for v in vals_moyennes if v >= 10)}
+                                    Nb Moyennes : {len(vals_moyennes)}
                                 </div>
-                                <div style="border-right: 1px solid #000080; padding: 6px; line-height: 1.5;">
-                                    <b style="text-decoration: underline; display: block; text-align: center; margin-bottom: 3px; color: #000080;">Conduite</b>
-                                    {chk_bien} Bien<br>{chk_passable} Passable<br>{chk_mal} Mal<br>{chk_avertissement} Avertissement<br>{chk_blame} Blame
+                                <div style="width: 26%;">
+                                    <b><u>Conduite</u></b><br>
+                                    {chk_bien} Bien<br>
+                                    {chk_passable} Passable<br>
+                                    {chk_mal} Mal<br>
+                                    {chk_avertissement} Avertissement<br>
+                                    {chk_blame} Blâme
                                 </div>
-                                <div style="border-right: 1px solid #000080; padding: 6px; line-height: 1.5;">
-                                    <b style="text-decoration: underline; display: block; text-align: center; margin-bottom: 3px; color: #000080;">Tableau d'honneur</b>
-                                    {chk_inscrit} Inscrit(e)<br>{chk_felicitations} Félicitations<br>{chk_encouragements} Encouragements<br>{chk_non_inscrit} Non Inscrit(e)
+                                <div style="width: 28%;">
+                                    <b><u>Tableau d'honneur</u></b><br>
+                                    {chk_inscrit} Inscrit(e)<br>
+                                    {chk_felicitations} Félicitations<br>
+                                    {chk_encouragements} Encouragements<br>
+                                    {chk_non_inscrit} Non Inscrit(e)
                                 </div>
-                                <div style="padding: 6px; text-align: center; line-height: 1.3;">
-                                    <b style="text-decoration: underline; display: block; margin-bottom: 3px; color: #000080;">Assiduité</b>
-                                    <br>
-                                    <span style="color: red; font-weight: bold; font-size: 0.85rem;">R - A - S</span>
-                                </div>
-                            </div>
-
-                            <div style="display: flex; justify-content: space-between; margin-top: 15px; font-size: 0.8rem;">
-                                <div style="text-align: center; width: 40%;">
-                                    <b>Le Proviseur</b><br><br><br><br>
-                                    _________________________________
-                                </div>
-                                <div style="text-align: center; width: 40%;">
-                                    <b>Appréciation des Parents</b><br><br><br><br>
-                                    _________________________________
+                                <div style="width: 22%; text-align: center;">
+                                    <b><u>Assiduité</u></b><br><br>
+                                    <span style="color: #DC2626; font-weight: bold; font-size: 0.9rem;">R - A - S</span>
                                 </div>
                             </div>
 
-                            <div style="text-align: center; margin-top: 15px; font-size: 0.65rem; border-top: 1px solid #000080; padding-top: 3px; font-weight: bold; color: #000080;">
-                                {adresse_ecole}<br>
-                                {contacts_ecole} — Service de Vérification & Authentification
+                            <div style="display: flex; justify-content: space-between; font-size: 0.82rem; text-align: center; margin-top: 12px;">
+                                <div style="width: 45%;">
+                                    <b>Le Proviseur</b><br><br><br>
+                                    <div style="border-bottom: 1px solid #000; width: 70%; margin: 0 auto;"></div>
+                                </div>
+                                <div style="width: 45%;">
+                                    <b>Appréciation des Parents</b><br><br><br>
+                                    <div style="border-bottom: 1px solid #000; width: 70%; margin: 0 auto;"></div>
+                                </div>
+                            </div>
+
+                            <div style="text-align: center; font-size: 0.68rem; color: #475569; margin-top: 10px;">
+                                {adresse_ecole} — {contacts_ecole}
                             </div>
                         </div>
                     </body>
                     </html>
                     """
-            components.html(bulletin_html, height=1140, scrolling=False)
+            components.html(bulletin_html, height=960, scrolling=True)
 
-        if portee == "Élève unique" and eleve_id_selectionne:
-            eleve_s = db.query(Eleve).filter(Eleve.id == eleve_id_selectionne).first()
-            if eleve_s:
-                rendre_bulletin(eleve_s)
-        elif portee == "Toute la classe":
-            st.markdown("<br>", unsafe_allow_html=True)
-            st.info(
-                "💡 **Impression de classe entière** : Utilisez le bouton d'impression sur chaque bulletin ci-dessous."
-            )
-            for eleve_item in eleves:
-                rendre_bulletin(eleve_item)
+        if portee == "Élève unique":
+            eleve_obj = next((e for e in eleves if e.id == eleve_id_selectionne), None)
+            if eleve_obj:
+                rendre_bulletin(eleve_obj)
+        else:
+            for eleve_obj in eleves:
+                rendre_bulletin(eleve_obj)
 
     finally:
         db.close()
 
 
-# Alias de compatibilité
-afficher_bulletin = afficher_bulletins
-afficher_generation_bulletins = afficher_bulletins
+run = afficher_bulletins
+main = afficher_bulletins
