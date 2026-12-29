@@ -269,6 +269,20 @@ def afficher_gestion_utilisateurs():
                                 _ens=db.query(Enseignant).filter(Enseignant.email==u_selectionne_obj.email).first()
                             if _ens and getattr(_ens,"telephone",None) and str(_ens.telephone).strip():
                                 el_telephone_auto=str(_ens.telephone).strip()
+                        if not el_telephone_auto:
+                            for _a in ("contacts","mobile","contact","tel","telephone_mobile","numero_whatsapp"):
+                                _v=getattr(u_selectionne_obj,_a,None)
+                                if _v and str(_v).strip() and str(_v).strip()!="N/D": el_telephone_auto=str(_v).strip(); break
+                        if not el_telephone_auto and "Parent" in globals():
+                            _par=None
+                            _pid=getattr(u_selectionne_obj,"parent_id",None)
+                            if _pid: _par=db.query(Parent).filter(Parent.id==_pid).first()
+                            if not _par and hasattr(Parent,"user_id") and getattr(u_selectionne_obj,"id",None): _par=db.query(Parent).filter(Parent.user_id==u_selectionne_obj.id).first()
+                            if not _par and hasattr(Parent,"email") and getattr(u_selectionne_obj,"email",None): _par=db.query(Parent).filter(Parent.email==u_selectionne_obj.email).first()
+                            if _par:
+                                for _a in ("telephone","whatsapp","phone","contact","mobile"):
+                                    _v=getattr(_par,_a,None)
+                                    if _v and str(_v).strip(): el_telephone_auto=str(_v).strip(); break
                         _d=''.join(c for c in el_telephone_auto if c.isdigit())
                         if len(_d)==8: el_telephone_auto=f'+227{_d}'
                         elif _d and not el_telephone_auto.startswith('+'): el_telephone_auto=f'+{_d}'
