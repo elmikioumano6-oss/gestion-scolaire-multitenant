@@ -1,4 +1,3 @@
-from core.permissions import get_school_delegated_roles, has_admin_privileges, normaliser_role
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import importlib
@@ -13,6 +12,12 @@ import time
 from dotenv import load_dotenv
 import streamlit as st
 from streamlit_option_menu import option_menu
+
+from core.permissions import (
+    get_school_delegated_roles,
+    has_admin_privileges,
+    normaliser_role,
+)
 
 # --- 1. CONFIGURATION LOGGING PROFESSIONNEL ---
 logging.basicConfig(
@@ -118,36 +123,37 @@ def _resoudre_fonction_vue(module, nom_fonction):
     )
 
 
-def main():
-    start_total = time.time()
-
-    st.set_page_config(
-        page_title="Gestion Scolaire Pro - SaaS",
-        page_icon="🚀",
-        layout="wide",
-        initial_sidebar_state="expanded",
+def _app_has_school_admin(user=None, school_id=None):
+    if bool(st.session_state.get("is_super_admin", False)):
+        return True
+    if bool(st.session_state.get("is_admin_ecole", False)):
+        return True
+    role = normaliser_role(
+        getattr(user, "role", None)
+        if user is not None
+        else st.session_state.get("role", "")
     )
+    if role in {"admin", "directeur", "fondateur"}:
+        return True
+    try:
+        sid = school_id
+        if sid is None and user is not None:
+            sid = getattr(user, "school_id", None)
+        if sid is None:
+            sid = st.session_state.get("school_id")
+        if sid is not None:
+            with get_db_session() as db:
+                if user is not None and has_admin_privileges(
+                    user, db=db, school_id=int(sid)
+                ):
+                    return True
+                return role in set(get_school_delegated_roles(db, int(sid)))
+    except Exception:
+        pass
+    return False
 
-    # --- VÉRIFICATION PUBLIQUE DES BULLETINS VIA QR CODE ---
-    if st.query_params.get("page") == "verifier":
-        st.markdown(
-            '<style>[data-testid="stSidebar"] { display: none !important; }</style>',
-            unsafe_allow_html=True,
-        )
-        try:
-            from views.verifier import afficher_verification_bulletin
 
-            afficher_verification_bulletin()
-        except Exception as e:
-            logger.error(f"Erreur vérification bulletin: {e}")
-            st.error("Impossible de vérifier le bulletin pour le moment.")
-        st.stop()
-
-    # --- GESTION ROBUSTE ET UNIFORMISÉE DU LOGO MOBILE ET PWA ---
-    school_code = str(st.session_state.get("school_code", "")).strip().upper()
-    school_name = str(st.session_state.get("school_name", "")).strip().lower()
-    school_name_actuel = st.session_state.get("school_name", "ERP Scolaire")
-
+def _sync_school_assets(school_code, school_name, school_name_actuel):
     logo_trouve = None
     try:
         fichiers_racine = os.listdir(".")
@@ -179,7 +185,17 @@ def main():
     logo_standardise = "logo_actif_ecole.png"
     try:
         if os.path.exists(logo_trouve):
-            shutil.copyfile(logo_trouve, logo_standardise)
+            src_stat = os.stat(logo_trouve)
+            need_copy = True
+            if os.path.exists(logo_standardise):
+                dst_stat = os.stat(logo_standardise)
+                if (
+                    dst_stat.st_size == src_stat.st_size
+                    and int(dst_stat.st_mtime) == int(src_stat.st_mtime)
+                ):
+                    need_copy = False
+            if need_copy:
+                shutil.copy2(logo_trouve, logo_standardise)
     except Exception:
         pass
 
@@ -204,10 +220,52 @@ def main():
     }
 
     try:
-        with open("manifest.json", "w", encoding="utf-8") as f:
-            json.dump(manifest_data, f)
+        serialized = json.dumps(manifest_data, ensure_ascii=False)
+        current_manifest = None
+        if os.path.exists("manifest.json"):
+            with open("manifest.json", "r", encoding="utf-8") as f:
+                current_manifest = f.read()
+        if current_manifest != serialized:
+            with open("manifest.json", "w", encoding="utf-8") as f:
+                f.write(serialized)
     except Exception:
         pass
+
+    return logo_standardise
+
+
+def main():
+    start_total = time.time()
+
+    st.set_page_config(
+        page_title="Gestion Scolaire Pro - SaaS",
+        page_icon="🚀",
+        layout="wide",
+        initial_sidebar_state="expanded",
+    )
+
+    # --- VÉRIFICATION PUBLIQUE DES BULLETINS VIA QR CODE ---
+    if st.query_params.get("page") == "verifier":
+        st.markdown(
+            '<style>[data-testid="stSidebar"] { display: none !important; }</style>',
+            unsafe_allow_html=True,
+        )
+        try:
+            from views.verifier import afficher_verification_bulletin
+
+            afficher_verification_bulletin()
+        except Exception as e:
+            logger.error(f"Erreur vérification bulletin: {e}")
+            st.error("Impossible de vérifier le bulletin pour le moment.")
+        st.stop()
+
+    # --- GESTION ROBUSTE ET UNIFORMISÉE DU LOGO MOBILE ET PWA ---
+    school_code = str(st.session_state.get("school_code", "")).strip().upper()
+    school_name = str(st.session_state.get("school_name", "")).strip().lower()
+    school_name_actuel = st.session_state.get("school_name", "ERP Scolaire")
+    logo_standardise = _sync_school_assets(
+        school_code, school_name, school_name_actuel
+    )
 
     st.markdown(
         f"""
@@ -354,7 +412,9 @@ def main():
                 st.session_state["school_name"] = school_obj.nom
                 st.session_state["school_code"] = school_obj.code
 
-        if current_user.school_id and not _app_has_school_admin(current_user, current_user.school_id):
+        if current_user.school_id and not _app_has_school_admin(
+            current_user, current_user.school_id
+        ):
             ecole_verif = (
                 db_sec.query(School)
                 .filter(School.id == current_user.school_id)
@@ -367,9 +427,9 @@ def main():
                 )
                 st.stop()
 
-        if not _app_has_school_admin(None, st.session_state.get('school_id')) and getattr(
-            current_user, "changer_mdp_requis", False
-        ):
+        if not _app_has_school_admin(
+            current_user, st.session_state.get("school_id")
+        ) and getattr(current_user, "changer_mdp_requis", False):
             st.markdown(
                 '<style>[data-testid="stSidebar"] { display: none !important; }</style>',
                 unsafe_allow_html=True,
@@ -789,7 +849,10 @@ def main():
             "views.gestion_utilisateurs",
             "afficher_gestion_utilisateurs",
         ),
-        "📜 Piste d'Audit": ("views.journal_activite", "afficher_journal_activite"),
+        "📜 Piste d'Audit": (
+            "views.journal_activite",
+            "afficher_journal_activite",
+        ),
         "💾 Infrastructure & Backup": ("views.backup", "backup"),
         "🩺 Santé & Diagnostic": ("views.health_check", "health_check"),
         "⚙️ Paramètres Système": ("views.parametres", "afficher_parametres"),
@@ -802,7 +865,10 @@ def main():
         "Classes & Tarifs": ("views.classes", "afficher_classes"),
         "Inscription Élèves": ("views.eleves", "afficher_eleves"),
         "Import Massif Élèves": ("views.import_masse", "afficher_import_masse"),
-        "Cartes Scolaires": ("views.cartes_scolaires", "afficher_cartes_scolaires"),
+        "Cartes Scolaires": (
+            "views.cartes_scolaires",
+            "afficher_cartes_scolaires",
+        ),
         "Emploi du temps": (
             "views.emploi_du_temps",
             "afficher_emploi_du_temps",
@@ -851,7 +917,10 @@ def main():
             "views.stats_encaissements",
             "afficher_stats_encaissements",
         ),
-        "Tableau Finances": ("views.tableau_finances", "afficher_tableau_finances"),
+        "Tableau Finances": (
+            "views.tableau_finances",
+            "afficher_tableau_finances",
+        ),
         "Soldes & Impayés": ("views.soldes_impayes", "afficher_soldes_impayes"),
         "Dépenses": ("views.depenses", "afficher_depenses"),
         "Fiches de Paie": ("views.paie", "afficher_paie"),
@@ -862,20 +931,18 @@ def main():
             "afficher_journal_activite",
         ),
         "Messages": ("views.messages", "afficher_messages"),
-        "Communication Groupée": ("views.communication", "afficher_communication"),
-        "Notifications": (
-            "views.centre_notifications",
-            "afficher_centre_notifications",
+        "Communication Groupée": (
+            "views.communication",
+            "afficher_communication",
         ),
-        "Espace Parent": ("views.parent_space", "afficher_espace_parent"),
+        "Notifications": ("views.notifications", "afficher_notifications"),
+        "Espace Parent": ("views.espace_parent", "afficher_espace_parent"),
         "Backup": ("views.backup", "backup"),
     }
 
-    if menu_option not in options_menu:
-        st.warning("⛔ Accès non autorisé à cette section.")
-        st.stop()
-
+    niveau_actif = st.session_state.get("cycle_actif", "Collège")
     t0 = time.time()
+
     if menu_option in ROUTES:
         module_path, nom_fonction = ROUTES[menu_option]
         try:
@@ -899,10 +966,16 @@ def main():
                 fonction()
         except (ImportError, AttributeError) as e:
             st.error(
-                f"⚠️ Le module pour la vue **{menu_option}** est en cours de"
+                f"Le module pour la vue **{menu_option}** est en cours de"
                 f" développement ou n'a pas été trouvé. ({e})"
             )
             logger.error(f"Erreur de routage pour {menu_option}: {e}")
+        except Exception as e:
+            st.error(f"Erreur lors de l'exécution de **{menu_option}** : {e}")
+            st.exception(e)
+            logger.exception(f"Erreur runtime pour {menu_option}: {e}")
+    else:
+        st.warning(f"Route non trouvée pour le menu : {menu_option!r}")
 
     logger.info(
         f"Page '{menu_option}' chargée en {time.time() - t0:.2f} s. (Temps"
@@ -912,33 +985,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-def _app_has_school_admin(user=None, school_id=None):
-    import streamlit as st
-    if bool(st.session_state.get("is_super_admin", False)):
-        return True
-    if bool(st.session_state.get("is_admin_ecole", False)):
-        return True
-    role = normaliser_role(
-        getattr(user, "role", None) if user is not None else st.session_state.get("role", "")
-    )
-    if role in {"admin", "directeur", "fondateur"}:
-        return True
-    try:
-        from database.db import SessionLocal
-        sid = school_id
-        if sid is None and user is not None:
-            sid = getattr(user, "school_id", None)
-        if sid is None:
-            sid = st.session_state.get("school_id")
-        if sid is not None:
-            db = SessionLocal()
-            try:
-                if user is not None and has_admin_privileges(user, db=db, school_id=int(sid)):
-                    return True
-                return role in set(get_school_delegated_roles(db, int(sid)))
-            finally:
-                db.close()
-    except Exception:
-        pass
-    return False
