@@ -219,17 +219,7 @@ def _sync_school_assets(school_code, school_name, school_name_actuel):
         ],
     }
 
-    try:
-        serialized = json.dumps(manifest_data, ensure_ascii=False)
-        current_manifest = None
-        if os.path.exists("manifest.json"):
-            with open("manifest.json", "r", encoding="utf-8") as f:
-                current_manifest = f.read()
-        if current_manifest != serialized:
-            with open("manifest.json", "w", encoding="utf-8") as f:
-                f.write(serialized)
-    except Exception:
-        pass
+    # Désactivé : évite la réécriture multi-tenant de manifest.json sur disque
 
     return logo_standardise
 
