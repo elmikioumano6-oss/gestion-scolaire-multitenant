@@ -186,7 +186,32 @@ def afficher_matieres(niveau_actif="Collège"):
                         ).first()
 
                         if doublon:
-                            st.error(f"⚠️ La matière avec le code '{code_m.upper()}' existe déjà pour la classe **{classe_selectionnee.libelle}**.")
+                            if getattr(existante, 'deleted_at', None) is not None:
+                                existante.deleted_at = None
+                                existante.code = code_m.strip().upper()
+                                existante.coefficient = coefficient_m
+                                if hasattr(existante, 'cycle'):
+                                    existante.cycle = niveau_actif
+                                if hasattr(existante, 'libelle'):
+                                    existante.libelle = libelle_m.strip()
+                                if hasattr(existante, 'nom'):
+                                    existante.nom = libelle_m.strip()
+                                db.commit()
+                                audit_log = JournalActivite(
+                                    username=username,
+                                    school_id=school_id,
+                                    module='Gestion des Matières',
+                                    statut='Succès',
+                                    action=f'Réactivation de {libelle_m} (Coef: {coefficient_m}) à la classe {classe_selectionnee.libelle}',
+                                    valeur_avant='Supprimée',
+                                    valeur_apres=f'Active pour {classe_selectionnee.libelle}',
+                                )
+                                db.add(audit_log)
+                                db.commit()
+                                st.success(f"Matière '{libelle_m}' réactivée pour la classe **{classe_selectionnee.libelle}** !")
+                                st.rerun()
+                            else:
+                                st.error(f"⚠️ La matière avec le code '{code_m.upper()}' existe déjà pour la classe **{classe_selectionnee.libelle}**.")
                         else:
                             kwargs = {
                                 "school_id": school_id,
