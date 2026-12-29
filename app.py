@@ -925,7 +925,7 @@ def main():
             "views.communication",
             "afficher_communication",
         ),
-        "Notifications": ("views.notifications", "afficher_notifications"),
+        "Notifications": ("views.centre_notifications", "afficher_centre_notifications"),
         "Espace Parent": ("views.espace_parent", "afficher_espace_parent"),
         "Backup": ("views.backup", "backup"),
     }
