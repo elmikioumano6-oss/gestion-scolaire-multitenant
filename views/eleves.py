@@ -12,6 +12,18 @@ import streamlit as st
 from werkzeug.security import generate_password_hash
 
 
+def _normaliser_reduction(type_reduction, montant_reduction):
+    """Normalise le type et le montant de réduction pour éviter tout résidu si type == 'Aucune'."""
+    type_clean = (type_reduction or "Aucune").strip()
+    if not type_clean or type_clean.lower() == "aucune":
+        return "Aucune", 0.0
+    try:
+        montant_clean = float(montant_reduction or 0.0)
+    except (TypeError, ValueError):
+        montant_clean = 0.0
+    return type_clean, max(0.0, montant_clean)
+
+
 def generer_lien_whatsapp(telephone, nom_parent, nom_eleve, username, password_clair):
     """Prépare le lien WhatsApp avec le texte pré-formaté pour l'envoi des identifiants."""
     telephone_propre = str(telephone).replace(" ", "").replace("+", "")
@@ -355,6 +367,7 @@ def afficher_eleves(niveau_actif="Collège"):
 
                                 new_montant_red = st.number_input(
                                     "Montant de la réduction (FCFA)",
+                                    min_value=0.0,
                                     value=float(e.montant_reduction or 0.0),
                                     step=5000.0,
                                 )
@@ -370,8 +383,12 @@ def afficher_eleves(niveau_actif="Collège"):
                                             "Le nom, le prénom et le matricule sont obligatoires."
                                         )
                                     else:
+                                        type_red_edit_clean, montant_red_edit_effectif = (
+                                            _normaliser_reduction(new_type_red, new_montant_red)
+                                        )
                                         ancienne_valeurs = (
-                                            f"Nom: {e.nom}, Prénom: {e.prenom}, Mat: {e.matricule}"
+                                            f"Nom: {e.nom}, Prénom: {e.prenom}, Mat: {e.matricule}, "
+                                            f"Réd: {e.type_reduction or 'Aucune'} ({e.montant_reduction or 0.0})"
                                         )
 
                                         e.matricule = new_matricule.strip()
@@ -380,12 +397,13 @@ def afficher_eleves(niveau_actif="Collège"):
                                         e.tuteur = new_tuteur.strip() if new_tuteur else None
                                         e.sexe = new_sexe
                                         e.classe_id = options_classes_edit[new_classe_nom]
-                                        e.type_reduction = new_type_red
-                                        e.montant_reduction = new_montant_red
+                                        e.type_reduction = type_red_edit_clean
+                                        e.montant_reduction = montant_red_edit_effectif
                                         db.commit()
 
                                         nouvelles_valeurs = (
-                                            f"Nom: {e.nom}, Prénom: {e.prenom}, Mat: {e.matricule}"
+                                            f"Nom: {e.nom}, Prénom: {e.prenom}, Mat: {e.matricule}, "
+                                            f"Réd: {e.type_reduction} ({e.montant_reduction})"
                                         )
                                         _tracer_audit_safe(
                                             module="Inscription Élèves",
@@ -514,7 +532,13 @@ def afficher_eleves(niveau_actif="Collège"):
                         step=5000.0,
                     )
 
-                types_red = ["Aucune", "Bourse scolaire", "Cas social", "Enfant d'enseignant", "Autre"]
+                types_red = [
+                    "Aucune",
+                    "Bourse scolaire",
+                    "Cas social",
+                    "Enfant d'enseignant",
+                    "Autre",
+                ]
                 type_red_choice = st.selectbox("Type de réduction", types_red)
                 montant_red_val = st.number_input(
                     "Montant de la réduction (FCFA)", min_value=0.0, value=0.0, step=5000.0
@@ -563,6 +587,10 @@ def afficher_eleves(niveau_actif="Collège"):
                                 db.add(parent_user)
                                 db.flush()
 
+                                type_red_clean, montant_red_effectif = _normaliser_reduction(
+                                    type_red_choice, montant_red_val
+                                )
+
                                 nouvel_eleve = Eleve(
                                     school_id=ecole_active_id,
                                     nom=nom_e.upper().strip(),
@@ -571,14 +599,16 @@ def afficher_eleves(niveau_actif="Collège"):
                                     sexe=sexe_e,
                                     classe_id=classe_obj_selectionnee.id,
                                     tuteur=tuteur_e.strip(),
-                                    type_reduction=type_red_choice,
-                                    montant_reduction=montant_red_val,
+                                    type_reduction=type_red_clean,
+                                    montant_reduction=montant_red_effectif,
                                     parent_id=parent_user.id,
                                 )
                                 db.add(nouvel_eleve)
                                 db.flush()
 
-                                total_paye = versement_inscription + versement_scolarite + versement_autre
+                                total_paye = (
+                                    versement_inscription + versement_scolarite + versement_autre
+                                )
                                 if total_paye > 0:
                                     paiement = Paiement(
                                         school_id=ecole_active_id,
@@ -597,7 +627,10 @@ def afficher_eleves(niveau_actif="Collège"):
 
                                 _tracer_audit_safe(
                                     module="Inscription Élèves",
-                                    action=f"Inscription de l'élève {nouvel_eleve.nom} {nouvel_eleve.prenom} (Mat: {nouvel_eleve.matricule}) avec reçu {numero_recu}",
+                                    action=(
+                                        f"Inscription de l'élève {nouvel_eleve.nom} {nouvel_eleve.prenom} "
+                                        f"(Mat: {nouvel_eleve.matricule}) avec reçu {numero_recu}"
+                                    ),
                                     statut="Succès",
                                 )
 
@@ -643,7 +676,10 @@ def afficher_eleves(niveau_actif="Collège"):
                         eleve_selectionne = st.selectbox(
                             "Sélectionner l'élève (Matricule - Nom & Prénom)",
                             options=list_tous_eleves,
-                            format_func=lambda el: f"{el.matricule} - {el.nom} {el.prenom} ({el.classe.libelle if el.classe else 'Sans classe'})",
+                            format_func=lambda el: (
+                                f"{el.matricule} - {el.nom} {el.prenom} "
+                                f"({el.classe.libelle if el.classe else 'Sans classe'})"
+                            ),
                         )
                     with col_s2:
                         paiement_existant = (
@@ -679,67 +715,52 @@ def afficher_eleves(niveau_actif="Collège"):
                         )
 
                     btn_enregistrer_souche = st.form_submit_button(
-                        "💾 Enregistrer la quittance papier", type="primary"
+                        "💾 Enregistrer la souche papier", type="primary"
                     )
 
                     if btn_enregistrer_souche:
-                        if not saisie_souche_papier.strip():
-                            st.error("Veuillez saisir le numéro de reçu indiqué sur la souche papier.")
+                        ref_clean = (saisie_souche_papier or "").strip()
+                        if not ref_clean:
+                            st.error("Veuillez saisir le numéro de reçu du carnet papier.")
                         else:
-                            if paiement_existant:
-                                paiement_existant.reference_recu = saisie_souche_papier.strip()
-                                paiement_existant.montant = montant_saisi
-                                paiement_existant.mode_reglement = mode_saisi
-                                db.commit()
-                            else:
-                                nouveau_paiement_papier = Paiement(
-                                    school_id=ecole_active_id,
-                                    reference_recu=saisie_souche_papier.strip(),
-                                    eleve_id=eleve_selectionne.id,
-                                    montant=montant_saisi,
-                                    mode_reglement=mode_saisi,
-                                    motif="Report souche papier (Inscription)",
-                                    agent_caisse=username,
-                                    date_paiement=datetime.now(),
-                                )
-                                db.add(nouveau_paiement_papier)
-                                db.commit()
-
-                            _tracer_audit_safe(
-                                module="Finances / Souches Papier",
-                                action=f"Report manuel de la souche papier {saisie_souche_papier.strip()} pour l'élève {eleve_selectionne.nom} {eleve_selectionne.prenom}",
-                                statut="Succès",
-                            )
-
-                            st.success(
-                                f"✅ Le numéro de quittance **{saisie_souche_papier.strip()}** a été associé avec succès à l'élève **{eleve_selectionne.nom} {eleve_selectionne.prenom}** !"
-                            )
-                            st.rerun()
-
-                st.markdown("---")
-                st.markdown("#### 📋 Récapitulatif global des quittances enregistrées")
-
-                data_recap = []
-                for el in list_tous_eleves:
-                    p_el = db.query(Paiement).filter(Paiement.eleve_id == el.id).first()
-                    data_recap.append({
-                        "Matricule": el.matricule,
-                        "Élève": f"{el.nom} {el.prenom}",
-                        "Classe": el.classe.libelle if el.classe else "N/D",
-                        "Montant Payé": f"{float(p_el.montant):,.0f} FCFA" if p_el else "0 FCFA",
-                        "N° de Reçu (Souche Papier)": p_el.reference_recu
-                        if p_el and p_el.reference_recu
-                        else "❌ Manquant",
-                        "Mode": p_el.mode_reglement
-                        if p_el and hasattr(p_el, "mode_reglement")
-                        else "N/D",
-                    })
-
-                df_recap = pd.DataFrame(data_recap)
-                st.dataframe(df_recap, width="stretch", hide_index=True)
-
-    except Exception as e:
-        db.rollback()
-        st.error(f"Erreur technique : {e}")
+                            try:
+                                if paiement_existant:
+                                    ancienne_ref = paiement_existant.reference_recu
+                                    paiement_existant.reference_recu = ref_clean
+                                    paiement_existant.montant = float(montant_saisi)
+                                    paiement_existant.mode_reglement = mode_saisi
+                                    db.commit()
+                                    _tracer_audit_safe(
+                                        module="Régularisation Reçus",
+                                        action=f"Mise à jour souche papier élève ID {eleve_selectionne.id}",
+                                        statut="Critique",
+                                        valeur_avant=str(ancienne_ref),
+                                        valeur_apres=ref_clean,
+                                    )
+                                else:
+                                    nouveau_paiement = Paiement(
+                                        school_id=ecole_active_id,
+                                        reference_recu=ref_clean,
+                                        eleve_id=eleve_selectionne.id,
+                                        montant=float(montant_saisi),
+                                        mode_reglement=mode_saisi,
+                                        motif="Report souche papier",
+                                        nom_payeur=eleve_selectionne.tuteur or "Parent",
+                                        agent_caisse=username,
+                                        date_paiement=datetime.now(),
+                                    )
+                                    db.add(nouveau_paiement)
+                                    db.commit()
+                                    _tracer_audit_safe(
+                                        module="Régularisation Reçus",
+                                        action=f"Ajout souche papier élève ID {eleve_selectionne.id}",
+                                        statut="Succès",
+                                        valeur_apres=ref_clean,
+                                    )
+                                st.success("Souche papier enregistrée avec succès !")
+                                st.rerun()
+                            except IntegrityError:
+                                db.rollback()
+                                st.error("⛔ Ce numéro de reçu est déjà utilisé.")
     finally:
         db.close()
