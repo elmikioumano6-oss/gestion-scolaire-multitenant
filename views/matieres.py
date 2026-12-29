@@ -1,4 +1,4 @@
-import streamlit as st
+﻿import streamlit as st
 from datetime import datetime
 from database.db_config import SessionLocal
 from database.models import Matiere, Classe, JournalActivite
@@ -186,16 +186,16 @@ def afficher_matieres(niveau_actif="Collège"):
                         ).first()
 
                         if doublon:
-                            if getattr(existante, 'deleted_at', None) is not None:
-                                existante.deleted_at = None
-                                existante.code = code_m.strip().upper()
-                                existante.coefficient = coefficient_m
-                                if hasattr(existante, 'cycle'):
-                                    existante.cycle = niveau_actif
-                                if hasattr(existante, 'libelle'):
-                                    existante.libelle = libelle_m.strip()
-                                if hasattr(existante, 'nom'):
-                                    existante.nom = libelle_m.strip()
+                            if getattr(doublon, 'deleted_at', None) is not None:
+                                doublon.deleted_at = None
+                                doublon.code = code_m.strip().upper()
+                                doublon.coefficient = coefficient_m
+                                if hasattr(doublon, 'cycle'):
+                                    doublon.cycle = niveau_actif
+                                if hasattr(doublon, 'libelle'):
+                                    doublon.libelle = libelle_m.strip()
+                                if hasattr(doublon, 'nom'):
+                                    doublon.nom = libelle_m.strip()
                                 db.commit()
                                 audit_log = JournalActivite(
                                     username=username,
