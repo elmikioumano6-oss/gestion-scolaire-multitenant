@@ -253,12 +253,20 @@ def afficher_gestion_utilisateurs():
                             eleve_associe = db.query(Eleve).filter(Eleve.parent_id == u_selectionne_obj.id).first()
 
                         if eleve_associe:
-                            if eleve_associe.tuteur:
-                                el_telephone_auto = eleve_associe.tuteur
-                            if eleve_associe.nom:
-                                nom_eleve_associe = eleve_associe.nom
-
-                    tel_existant = st.text_input("Numero WhatsApp (ex: +227...)", value=el_telephone_auto, key="tel_user_wa_existant")
+                            for _a in ('tuteur','telephone_parent','tel_parent','contact_parent','telephone'):
+                                _v=getattr(eleve_associe,_a,None)
+                                if _v and str(_v).strip(): el_telephone_auto=str(_v).strip(); break
+                            if eleve_associe.nom: nom_eleve_associe=eleve_associe.nom
+                        if not el_telephone_auto:
+                            for _a in ('whatsapp','telephone','phone'):
+                                _v=getattr(u_selectionne_obj,_a,None)
+                                if _v and str(_v).strip(): el_telephone_auto=str(_v).strip(); break
+                        _d=''.join(c for c in el_telephone_auto if c.isdigit())
+                        if len(_d)==8: el_telephone_auto=f'+227{_d}'
+                        elif _d and not el_telephone_auto.startswith('+'): el_telephone_auto=f'+{_d}'
+                        _m=getattr(u_selectionne_obj,'id',None) or user_select_wa
+                        if st.session_state.get('_wa_last_user_key')!=_m: st.session_state['_wa_last_user_key']=_m; st.session_state['tel_user_wa_existant']=el_telephone_auto
+                        tel_existant=st.text_input("Numero WhatsApp (ex: +227...)",key="tel_user_wa_existant")
                 with col_ex2:
                     st.markdown("<br>", unsafe_allow_html=True)
                     
