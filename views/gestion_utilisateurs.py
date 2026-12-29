@@ -261,6 +261,14 @@ def afficher_gestion_utilisateurs():
                             for _a in ('whatsapp','telephone','phone'):
                                 _v=getattr(u_selectionne_obj,_a,None)
                                 if _v and str(_v).strip(): el_telephone_auto=str(_v).strip(); break
+                            _ens=None
+                            _eid=getattr(u_selectionne_obj,"enseignant_id",None)
+                            if _eid:
+                                _ens=db.query(Enseignant).filter(Enseignant.id==_eid).first()
+                            if not _ens and getattr(u_selectionne_obj,"email",None):
+                                _ens=db.query(Enseignant).filter(Enseignant.email==u_selectionne_obj.email).first()
+                            if _ens and getattr(_ens,"telephone",None) and str(_ens.telephone).strip():
+                                el_telephone_auto=str(_ens.telephone).strip()
                         _d=''.join(c for c in el_telephone_auto if c.isdigit())
                         if len(_d)==8: el_telephone_auto=f'+227{_d}'
                         elif _d and not el_telephone_auto.startswith('+'): el_telephone_auto=f'+{_d}'
