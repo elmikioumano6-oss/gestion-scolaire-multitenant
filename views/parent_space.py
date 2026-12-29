@@ -74,7 +74,8 @@ def afficher_espace_parents():
         user_obj = db.query(User).filter(User.username == username).first()
         user_id = user_obj.id if user_obj else None
 
-        if role_actuel in ["directeur", "admin", "censeur"] or is_super_admin:
+        ROLES_STAFF_APERCU = ("directeur", "admin", "administrateur", "censeur", "proviseur", "surveillant")
+        if role_actuel in ROLES_STAFF_APERCU or is_super_admin:
             enfants_list = db.query(Eleve).filter(Eleve.school_id == ecole_active_id).all()
         else:
             enfants_list = db.query(Eleve).filter(
@@ -83,7 +84,7 @@ def afficher_espace_parents():
             ).all()
 
         if not enfants_list:
-            if role_actuel in ["directeur", "admin", "censeur"] or is_super_admin:
+            if role_actuel in ROLES_STAFF_APERCU or is_super_admin:
                 st.warning("⚠️ Aucun élève n'est enregistré dans cet établissement.")
             else:
                 st.warning("⚠️ Aucun enfant n'est actuellement rattaché à votre compte parent.")
@@ -104,13 +105,13 @@ def afficher_espace_parents():
 
         st.markdown('<div class="context-box">', unsafe_allow_html=True)
         st.markdown("#### 🎯 Sélection de l'enfant et de la période")
-        
+
         col_p1, col_p2 = st.columns(2)
         with col_p1:
             enfant_selectionne_str = st.selectbox("Sélectionner l'enfant", noms_enfants, key="parent_enfant_select")
         with col_p2:
             semestre_selectionne = st.selectbox("Sélectionner le Semestre / Période", ["Semestre 1", "Semestre 2", "Trimestre 1", "Trimestre 2", "Trimestre 3"], key="parent_semestre_select")
-            
+
         st.markdown('</div>', unsafe_allow_html=True)
 
         index_enfant = noms_enfants.index(enfant_selectionne_str)
@@ -142,10 +143,10 @@ def afficher_espace_parents():
                 for ev in evals_sql:
                     ev_sem = getattr(ev, 'semestre', semestre_selectionne)
                     mat_nom = ev.matiere.libelle if (hasattr(ev, 'matiere') and ev.matiere and hasattr(ev.matiere, 'libelle')) else getattr(ev, 'intitule', 'Matière générale')
-                    
+
                     date_val = ev.date_evaluation.strftime("%d/%m/%Y") if hasattr(ev, 'date_evaluation') and ev.date_evaluation else "23/11/2026"
                     horaire_val = f"{ev.heure_debut} - {ev.heure_fin}" if hasattr(ev, 'heure_debut') and ev.heure_debut else "08h00 - 10h00"
-                    
+
                     mat_low = str(mat_nom).lower()
                     if not mat_nom or "générale" in mat_low or "generale" in mat_low or "matiere" in mat_low or mat_nom == classe_nom_affichage:
                         continue
@@ -166,18 +167,18 @@ def afficher_espace_parents():
                     grille_cache = st.session_state["grille_enregistree_cache"]
                     df_cache = grille_cache.get("df")
                     semestre_cache = grille_cache.get("semestre", semestre_selectionne)
-                    
+
                     if df_cache is not None and classe_nom_affichage in df_cache.columns:
                         for _, row in df_cache.iterrows():
                             col_temps = str(row.iloc[0])
                             cellule_texte = str(row.get(classe_nom_affichage, ""))
-                            
+
                             if cellule_texte.strip() and cellule_texte.strip() != "-" and cellule_texte.strip() != "nan":
                                 date_str = col_temps.split("(")[0].strip() if "(" in col_temps else col_temps.strip()
                                 horaire_str = col_temps.split("(")[1].replace(")", "").strip() if "(" in col_temps else "08h00 - 10h00"
-                                
+
                                 matieres_cellule = [m.replace("-", "").strip() for m in cellule_texte.split("\n") if m.strip()]
-                                
+
                                 for m_item in matieres_cellule:
                                     m_low = str(m_item).lower()
                                     if not m_item or "générale" in m_low or "generale" in m_low or "matiere" in m_low or m_item == classe_nom_affichage:
@@ -207,7 +208,7 @@ def afficher_espace_parents():
         with tab_notes_parent:
             st.markdown(f'<h4 class="tab-title">📝 Notes et Résultats — {enfant_actif.nom} {enfant_actif.prenom}</h4>', unsafe_allow_html=True)
             notes_enfant = db.query(Note).filter(Note.eleve_id == enfant_actif.id).all()
-            
+
             if notes_enfant:
                 data_notes = []
                 for n in notes_enfant:
@@ -225,7 +226,7 @@ def afficher_espace_parents():
         with tab_presence_parent:
             st.markdown(f'<h4 class="tab-title">📋 Suivi des Absences et Retards — {enfant_actif.nom} {enfant_actif.prenom}</h4>', unsafe_allow_html=True)
             presences_enfant = db.query(Presence).filter(Presence.eleve_id == enfant_actif.id).order_by(Presence.date.desc()).all()
-            
+
             if presences_enfant:
                 data_pres = []
                 for p in presences_enfant:
@@ -241,7 +242,7 @@ def afficher_espace_parents():
         with tab_edt_parent:
             classe_nom_affichage = classe_enfant.libelle if classe_enfant and hasattr(classe_enfant, 'libelle') else ""
             st.markdown(f'<h4 class="tab-title">🕒 Emploi du Temps de la Classe — {classe_nom_affichage}</h4>', unsafe_allow_html=True)
-            
+
             if classe_enfant:
                 edt_list = db.query(EmploiDuTemps).filter(
                     EmploiDuTemps.school_id == ecole_active_id,
@@ -266,14 +267,14 @@ def afficher_espace_parents():
 
         with tab_scol_parent:
             st.markdown(f'<h4 class="tab-title">💰 Suivi de la Scolarité — {enfant_actif.nom} {enfant_actif.prenom}</h4>', unsafe_allow_html=True)
-            
+
             if classe_enfant:
                 frais_total = getattr(classe_enfant, 'frais_scolarite', 0.0) or 0.0
                 frais_insc = getattr(classe_enfant, 'frais_inscription', 0.0) or 0.0
-                
+
                 reduction_eleve = float(getattr(enfant_actif, 'reduction', 5000.0) or 0.0)
                 frais_net_a_payer = max(0.0, frais_total - reduction_eleve)
-                
+
                 col_s1, col_s2, col_s3 = st.columns(3)
                 with col_s1:
                     st.metric("Scolarité Initiale", f"{frais_total:,.2f} FCFA")
@@ -281,10 +282,10 @@ def afficher_espace_parents():
                     st.metric("Réduction Accordée", f"{reduction_eleve:,.2f} FCFA")
                 with col_s3:
                     st.metric("Net à Payer", f"{frais_net_a_payer:,.2f} FCFA")
-                
+
                 st.markdown("##### Historique des Paiements Effectués")
                 paiements_list = db.query(Paiement).filter(Paiement.eleve_id == enfant_actif.id).all()
-                
+
                 if paiements_list:
                     data_paiements = []
                     montant_paye_total = 0.0
@@ -300,7 +301,7 @@ def afficher_espace_parents():
                             "Caissier(e)": getattr(p, 'agent_caisse', 'Administration')
                         })
                     st.dataframe(pd.DataFrame(data_paiements), use_container_width=True)
-                    
+
                     reste_a_payer = max(0.0, frais_net_a_payer - montant_paye_total)
                     if reste_a_payer == 0.0:
                         st.success(f"✅ **Compte Soldé :** Total payé : **{montant_paye_total:,.2f} FCFA** (Bénéficiant d'une réduction de {reduction_eleve:,.2f} FCFA). Aucun solde restant !")
