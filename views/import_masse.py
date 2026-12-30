@@ -6,6 +6,7 @@ import streamlit as st
 from database.db_config import SessionLocal
 from database.models import Eleve, Classe, Paiement
 from database.audit import log_action_erp
+from utils.excel_template import generer_modele_excel_eleves, slugify_school_name
 
 
 def _norm_col(name: str) -> str:
@@ -24,6 +25,22 @@ def _parse_montant(val) -> float:
         return mt if mt > 0 else 0.0
     except ValueError:
         return 0.0
+
+
+def _lire_dataframe_import(fichier) -> pd.DataFrame:
+    if fichier.name.lower().endswith(".csv"):
+        return pd.read_csv(fichier)
+
+    preview = pd.read_excel(fichier, sheet_name=0, header=None, nrows=6)
+    header_row = 0
+    for idx, r in preview.iterrows():
+        vals = [_norm_col(v) for v in r.tolist() if v is not None and not pd.isna(v)]
+        if "matricule" in vals and ("nom" in vals or "classe" in vals):
+            header_row = idx
+            break
+    if hasattr(fichier, "seek"):
+        fichier.seek(0)
+    return pd.read_excel(fichier, sheet_name=0, header=header_row)
 
 
 def _ajouter_paiement_initial(
@@ -90,6 +107,13 @@ def afficher_import_masse():
         st.warning("⚠️ Veuillez d'abord vous connecter et sélectionner un établissement.")
         return
 
+    school_name = (
+        st.session_state.get("school_name")
+        or st.session_state.get("nom_ecole")
+        or st.session_state.get("etablissement_nom")
+    )
+    annee_scolaire = str(st.session_state.get("annee_scolaire", "2026-2027"))
+
     st.markdown("#### 1. Préparer votre fichier")
     st.info(
         "💡 **Règle d'or :** L'en-tête de votre fichier Excel/CSV doit contenir au minimum :\n"
@@ -98,15 +122,26 @@ def afficher_import_masse():
         "`Montant_Inscription` | `Tranche_1` | `Mode_Reglement` | `Montant_Reduction` | `Type_Reduction`"
     )
 
+    excel_bytes = generer_modele_excel_eleves(
+        school_name=school_name,
+        school_id=school_id,
+        annee_scolaire=annee_scolaire,
+    )
+    file_slug = slugify_school_name(school_name, school_id)
+
+    st.download_button(
+        label="⬇️ Télécharger le modèle Excel structuré (.xlsx)",
+        data=excel_bytes,
+        file_name=f"modele_import_eleves_{file_slug}.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+
     st.markdown("#### 2. Charger le fichier")
     fichier = st.file_uploader("Sélectionnez votre fichier (.xlsx ou .csv)", type=["xlsx", "csv"])
 
     if fichier:
         try:
-            if fichier.name.lower().endswith(".csv"):
-                df = pd.read_csv(fichier)
-            else:
-                df = pd.read_excel(fichier)
+            df = _lire_dataframe_import(fichier)
 
             st.success(f"✅ Fichier lu avec succès : **{len(df)} lignes** détectées.")
 
