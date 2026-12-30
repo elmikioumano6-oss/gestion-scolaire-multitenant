@@ -151,7 +151,7 @@ def afficher_personnels():
                         st.error("⚠️ Le nom ou l'identifiant de l'agent est obligatoire.")
                     else:
                         doublon = db.query(User).filter(
-                            User.username == nom_agent.strip(),
+                            func.lower(User.username) == func.lower(nom_agent.strip()),
                             User.school_id == ecole_active_id
                         ).first()
                         if doublon:

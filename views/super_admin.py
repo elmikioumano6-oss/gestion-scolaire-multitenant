@@ -370,7 +370,7 @@ def afficher_super_admin():
                                 elif len(adm_password) < 6:
                                     st.error("Le mot de passe provisoire doit contenir au moins 6 caractères.")
                                 else:
-                                    existing_usr = db.query(User).filter(User.username == adm_username.strip()).first()
+                                    existing_usr = db.query(User).filter(func.lower(User.username) == func.lower(adm_username.strip())).first()
                                     if existing_usr:
                                         if existing_usr.school_id == ecole.id:
                                             existing_usr.password = bcrypt.hashpw(
@@ -462,7 +462,7 @@ def afficher_super_admin():
                         if code_existant:
                             st.error(f"⚠️ Un établissement avec le code '{code_nettoye}' existe déjà.")
                         else:
-                            user_existant = db.query(User).filter(User.username == admin_username.strip()).first()
+                            user_existant = db.query(User).filter(func.lower(User.username) == func.lower(admin_username.strip())).first()
                             
                             if user_existant:
                                 st.error(f"⚠️ L'identifiant '{admin_username.strip()}' est déjà utilisé.")

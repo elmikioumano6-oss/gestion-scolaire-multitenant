@@ -957,34 +957,48 @@ def afficher_etat_paie_vacataires(mois, date_paie, cycle_filtre="Tous les cycles
 def afficher_paie():
     """Point d'entrée attendu par le routeur Streamlit pour la vue Fiches de Paie."""
     now = datetime.now()
-    mois_noms = {
-        1: "Janvier",
-        2: "Février",
-        3: "Mars",
-        4: "Avril",
-        5: "Mai",
-        6: "Juin",
-        7: "Juillet",
-        8: "Août",
-        9: "Septembre",
-        10: "Octobre",
-        11: "Novembre",
-        12: "Décembre",
-    }
-    mois_defaut = f"{mois_noms.get(now.month, 'Novembre')} {now.year}"
+    mois_options = [
+        "Janvier",
+        "Février",
+        "Mars",
+        "Avril",
+        "Mai",
+        "Juin",
+        "Juillet",
+        "Août",
+        "Septembre",
+        "Octobre",
+        "Novembre",
+        "Décembre",
+    ]
+    annees_options = [now.year - 1, now.year, now.year + 1]
 
     st.markdown("## Fiches de Paie")
-    col1, col2, col3 = st.columns([2, 1.2, 1.5])
-    with col1:
-        mois = st.text_input("Période (Mois Année)", value=mois_defaut, key="paie_periode")
-    with col2:
+    col_m, col_a, col_d, col_f = st.columns([1.4, 1.0, 1.2, 1.5])
+    with col_m:
+        mois_nom = st.selectbox(
+            "Mois",
+            mois_options,
+            index=now.month - 1,
+            key="paie_mois_select",
+        )
+    with col_a:
+        annee_val = st.selectbox(
+            "Année",
+            annees_options,
+            index=1,
+            key="paie_annee_select",
+        )
+    with col_d:
         date_paie = st.date_input("Date d'édition", value=now.date(), key="paie_date")
-    with col3:
+    with col_f:
         cycle_filtre = st.selectbox(
             "Filtre vacataires",
             ["Tous les cycles", "Collège Uniquement", "Lycée Uniquement"],
             key="paie_cycle_filtre",
         )
+
+    mois = f"{mois_nom} {annee_val}"
 
     onglet_admin, onglet_vac = st.tabs(["Administration", "Vacataires"])
     with onglet_admin:

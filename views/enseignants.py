@@ -235,7 +235,6 @@ def afficher_enseignants():
                     with btn_col1:
                         if st.button("✏️", key=f"edit_prof_{prof.id}", help="Modifier"):
                             st.session_state[f"editing_prof_{prof.id}"] = True
-                            # Réinitialise les clés de session pour charger les valeurs fraîches de la base
                             for k in list(st.session_state.keys()):
                                 if str(k).startswith(f"edit_mats_cls_{prof.id}_"):
                                     del st.session_state[k]
@@ -440,98 +439,138 @@ def afficher_enseignants():
             if not classes_cycle:
                 st.warning("⚠️ Veuillez configurer des classes pour l'établissement.")
             else:
-                with st.form("form_ajout_enseignant", clear_on_submit=False):
-                    col_a1, col_a2 = st.columns(2)
-                    with col_a1:
-                        nom_prof = st.text_input("Nom *", key="add_nom")
-                        email_prof = st.text_input("Email", key="add_email")
-                    with col_a2:
-                        prenom_prof = st.text_input("Prénom *", key="add_prenom")
-                        tel_prof = st.text_input("Téléphone (WhatsApp)", key="add_tel")
+                col_a1, col_a2 = st.columns(2)
+                with col_a1:
+                    nom_prof = st.text_input("Nom *", key="add_nom")
+                    email_prof = st.text_input("Email", key="add_email")
+                with col_a2:
+                    prenom_prof = st.text_input("Prénom *", key="add_prenom")
+                    tel_prof = st.text_input("Téléphone (WhatsApp)", key="add_tel")
 
-                    classes_attribuees = st.multiselect(
-                        "Classes tenues", noms_classes, key="add_classes"
+                classes_attribuees = st.multiselect(
+                    "Classes tenues", noms_classes, key="add_classes"
+                )
+
+                st.markdown("##### 🔗 Précision des matières par classe")
+                affectations_ajout = {}
+                for cls in classes_attribuees:
+                    mats_dispo_cls = get_matieres_dynamiques(
+                        [cls], classes_cycle, ecole_active_id, cycle_en_cours, db
                     )
+                    mats_choisies = st.multiselect(
+                        f"Matières enseignées par le professeur en **{cls}**",
+                        options=mats_dispo_cls,
+                        key=f"add_mats_cls_{cls}",
+                    )
+                    affectations_ajout[cls] = mats_choisies
 
-                    st.markdown("##### 🔗 Précision des matières par classe")
-                    affectations_ajout = {}
-                    for cls in classes_attribuees:
-                        mats_dispo_cls = get_matieres_dynamiques(
-                            [cls], classes_cycle, ecole_active_id, cycle_en_cours, db
-                        )
-                        mats_choisies = st.multiselect(
-                            f"Matières enseignées par le professeur en **{cls}**",
-                            options=mats_dispo_cls,
-                            key=f"add_mats_cls_{cls}",
-                        )
-                        affectations_ajout[cls] = mats_choisies
+                submitted_prof = st.button("💾 Enregistrer", type="primary", key="btn_submit_prof")
+                if submitted_prof:
+                    nom_clean = (nom_prof or "").strip().upper()
+                    prenom_clean = (prenom_prof or "").strip()
+                    tel_clean = (tel_prof or "").strip()
+                    email_clean = (email_prof or "").strip()
 
-                    submitted_prof = st.form_submit_button("💾 Enregistrer", type="primary")
-                    if submitted_prof:
-                        if not nom_prof.strip() or not prenom_prof.strip():
-                            st.error("⚠️ Nom et prénom obligatoires.")
-                        else:
-                            try:
-                                nouvel_enseignant = Enseignant(
-                                    school_id=ecole_active_id,
-                                    nom=nom_prof.strip().upper(),
-                                    prenom=prenom_prof.strip(),
-                                    telephone=tel_prof.strip() if tel_prof else None,
+                    if not nom_clean or not prenom_clean:
+                        st.error("⚠️ Nom et prénom obligatoires.")
+                    else:
+                        try:
+                            candidats_db = (
+                                db.query(Enseignant)
+                                .filter(Enseignant.school_id == ecole_active_id)
+                                .all()
+                            )
+                            if hasattr(Enseignant, "deleted_at"):
+                                candidats_db = [
+                                    e for e in candidats_db if getattr(e, "deleted_at", None) is None
+                                ]
+
+                            cle_nouvelle = (
+                                normaliser_chaine(nom_clean),
+                                normaliser_chaine(prenom_clean),
+                            )
+                            enseignant_existant = None
+                            for e in candidats_db:
+                                cle_e = (
+                                    normaliser_chaine(getattr(e, "nom", "")),
+                                    normaliser_chaine(getattr(e, "prenom", "")),
                                 )
-                                if hasattr(nouvel_enseignant, "email"):
-                                    nouvel_enseignant.email = (
-                                        email_prof.strip() if email_prof else None
-                                    )
-
-                                str_classes = (
-                                    ", ".join(classes_attribuees) if classes_attribuees else "Aucune"
-                                )
-                                toutes_mats_ajout = []
-                                for mats in affectations_ajout.values():
-                                    for m in mats:
-                                        if m not in toutes_mats_ajout:
-                                            toutes_mats_ajout.append(m)
-                                str_matieres_globales = (
-                                    ", ".join(toutes_mats_ajout) if toutes_mats_ajout else "Aucune"
-                                )
-                                str_detail_ajout = formater_stockage_affectations(
-                                    affectations_ajout, classes_attribuees
-                                )
-
-                                if hasattr(nouvel_enseignant, "classes_attribuees"):
-                                    nouvel_enseignant.classes_attribuees = str_classes
-                                if hasattr(nouvel_enseignant, "classes"):
-                                    nouvel_enseignant.classes = str_classes
-
-                                for attr_json in (
-                                    "matieres_par_classe",
-                                    "affectations_classes",
-                                    "detail_matieres",
+                                tel_e = (getattr(e, "telephone", "") or "").strip()
+                                if cle_e == cle_nouvelle or (
+                                    tel_clean and tel_e and tel_clean == tel_e
                                 ):
-                                    if hasattr(nouvel_enseignant, attr_json):
-                                        setattr(
-                                            nouvel_enseignant,
-                                            attr_json,
-                                            json.dumps(affectations_ajout, ensure_ascii=False),
-                                        )
+                                    enseignant_existant = e
+                                    break
 
-                                if hasattr(nouvel_enseignant, "matieres_attribuees"):
-                                    nouvel_enseignant.matieres_attribuees = (
-                                        str_detail_ajout
-                                        if str_detail_ajout != "Aucune"
-                                        else str_matieres_globales
+                            cible = enseignant_existant or Enseignant(
+                                school_id=ecole_active_id,
+                                nom=nom_clean,
+                                prenom=prenom_clean,
+                                telephone=tel_clean or None,
+                            )
+
+                            cible.nom = nom_clean
+                            cible.prenom = prenom_clean
+                            cible.telephone = tel_clean or None
+                            if hasattr(cible, "email"):
+                                cible.email = email_clean or None
+
+                            str_classes = (
+                                ", ".join(classes_attribuees) if classes_attribuees else "Aucune"
+                            )
+                            toutes_mats_ajout = []
+                            for mats in affectations_ajout.values():
+                                for m in mats:
+                                    if m not in toutes_mats_ajout:
+                                        toutes_mats_ajout.append(m)
+                            str_matieres_globales = (
+                                ", ".join(toutes_mats_ajout) if toutes_mats_ajout else "Aucune"
+                            )
+                            str_detail_ajout = formater_stockage_affectations(
+                                affectations_ajout, classes_attribuees
+                            )
+
+                            if hasattr(cible, "classes_attribuees"):
+                                cible.classes_attribuees = str_classes
+                            if hasattr(cible, "classes"):
+                                cible.classes = str_classes
+
+                            for attr_json in (
+                                "matieres_par_classe",
+                                "affectations_classes",
+                                "detail_matieres",
+                            ):
+                                if hasattr(cible, attr_json):
+                                    setattr(
+                                        cible,
+                                        attr_json,
+                                        json.dumps(affectations_ajout, ensure_ascii=False),
                                     )
-                                if hasattr(nouvel_enseignant, "matieres"):
-                                    nouvel_enseignant.matieres = str_matieres_globales
 
-                                db.add(nouvel_enseignant)
-                                db.commit()
+                            if hasattr(cible, "matieres_attribuees"):
+                                cible.matieres_attribuees = (
+                                    str_detail_ajout
+                                    if str_detail_ajout != "Aucune"
+                                    else str_matieres_globales
+                                )
+                            if hasattr(cible, "matieres"):
+                                cible.matieres = str_matieres_globales
+
+                            if enseignant_existant is None:
+                                db.add(cible)
+
+                            db.commit()
+                            if enseignant_existant is not None:
+                                st.success(
+                                    f"♻️ Fiche existante mise à jour pour **{nom_clean} {prenom_clean}** (aucun doublon créé)."
+                                )
+                            else:
                                 st.success(
                                     "✅ Enseignant enregistré avec succès ! Vous pouvez maintenant lui créer un accès sécurisé depuis le module 'Gestion Comptes'."
                                 )
-                            except Exception as e:
-                                db.rollback()
-                                st.error(f"Erreur : {e}")
+                        except Exception as e:
+                            db.rollback()
+                            st.error(f"Erreur : {e}")
     finally:
         db.close()
 

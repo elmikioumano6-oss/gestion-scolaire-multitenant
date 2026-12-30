@@ -100,7 +100,7 @@ def afficher_gestion_utilisateurs():
     try:
         if username_connecte:
             try:
-                user_actif_session = db.query(User).filter(User.username == username_connecte).first()
+                user_actif_session = db.query(User).filter(func.lower(User.username) == func.lower(username_connecte)).first()
                 if user_actif_session and hasattr(user_actif_session, "derniere_activite"):
                     user_actif_session.derniere_activite = datetime.now()
                     db.commit()
@@ -120,7 +120,7 @@ def afficher_gestion_utilisateurs():
 
     db = SessionLocal()
     try:
-        user_obj_connecte = db.query(User).filter(User.username == username_connecte).first()
+        user_obj_connecte = db.query(User).filter(func.lower(User.username) == func.lower(username_connecte)).first()
         user_role_connecte = getattr(user_obj_connecte, "role", "").lower() if user_obj_connecte else ""
         
         is_school_admin = user_role_connecte in [
@@ -166,7 +166,7 @@ def afficher_gestion_utilisateurs():
                                     
                                     nouveau_pseudo = f"famille.{nom_court}_{prenom_court}"
 
-                                    existe = db.query(User).filter(User.username == nouveau_pseudo, User.id != cp.id).first()
+                                    existe = db.query(User).filter(func.lower(User.username) == func.lower(nouveau_pseudo), User.id != cp.id).first()
                                     if existe:
                                         suffixe = "".join(random.choices(string.digits, k=3))
                                         nouveau_pseudo = f"famille.{nom_court}_{prenom_court}_{suffixe}"
@@ -244,7 +244,7 @@ def afficher_gestion_utilisateurs():
                     
                     el_telephone_auto = ""
                     nom_eleve_associe = ""
-                    u_selectionne_obj = db.query(User).filter(User.username == user_select_wa).first()
+                    u_selectionne_obj = db.query(User).filter(func.lower(User.username) == func.lower(user_select_wa)).first()
                     if u_selectionne_obj:
                         eleve_associe = None
                         if u_selectionne_obj.eleve_id:
@@ -302,7 +302,7 @@ def afficher_gestion_utilisateurs():
 
                     if st.button("Generer un nouveau MDP & Lien WhatsApp", type="primary"):
                         try:
-                            u_cible = db.query(User).filter(User.username == user_select_wa).first()
+                            u_cible = db.query(User).filter(func.lower(User.username) == func.lower(user_select_wa)).first()
                             if u_cible:
                                 u_cible.password = bcrypt.hashpw(nouveau_mdp_temp.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
                                 u_cible.changer_mdp_requis = True
@@ -390,7 +390,7 @@ def afficher_gestion_utilisateurs():
                         user_a_supprimer = st.selectbox("Selectionner l'utilisateur a supprimer", usernames_disponibles, key="select_suppr_user_multitenant")
                         if st.button("Supprimer definitivement", type="primary"):
                             try:
-                                user_obj_del = db.query(User).filter(User.username == user_a_supprimer).first()
+                                user_obj_del = db.query(User).filter(func.lower(User.username) == func.lower(user_a_supprimer)).first()
                                 if user_obj_del:
                                     db.query(Eleve).filter(Eleve.parent_id == user_obj_del.id).update({Eleve.parent_id: None})
                                     db.delete(user_obj_del)
@@ -526,7 +526,7 @@ def afficher_gestion_utilisateurs():
                         if not nouveau_user.strip() or not mot_de_passe.strip():
                             st.error("Le nom d'utilisateur et le mot de passe sont obligatoires.")
                         else:
-                            existing_user = db.query(User).filter(User.username == nouveau_user.strip()).first()
+                            existing_user = db.query(User).filter(func.lower(User.username) == func.lower(nouveau_user.strip())).first()
                             if existing_user:
                                 st.error(f"Un utilisateur avec le nom '{nouveau_user.strip()}' existe deja.")
                             else:

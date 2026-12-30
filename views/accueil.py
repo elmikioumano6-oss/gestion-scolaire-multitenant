@@ -218,7 +218,7 @@ def afficher_accueil():
             if is_super_admin:
                 pass
             else:
-                user_obj = db.query(User).filter(User.username == username).first()
+                user_obj = db.query(User).filter(func.lower(User.username) == func.lower(username)).first()
                 user_role = (
                     getattr(user_obj, "role", "").lower() if user_obj else ""
                 )

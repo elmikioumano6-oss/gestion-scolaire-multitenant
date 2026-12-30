@@ -100,7 +100,7 @@ def afficher_journal_activite():
             if selected_school_id is not None:
                 query = query.filter(JournalActivite.school_id == selected_school_id)
         else:
-            user_obj = db.query(User).filter(User.username == username_connecte).first()
+            user_obj = db.query(User).filter(func.lower(User.username) == func.lower(username_connecte)).first()
             user_role = getattr(user_obj, 'role', '').lower() if user_obj else role_connecte
             is_school_admin = user_role in ["admin", "directeur", "proviseur", "censeur"] or "admin" in username_connecte.lower()
             

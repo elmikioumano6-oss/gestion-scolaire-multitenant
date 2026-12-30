@@ -36,7 +36,7 @@ def afficher_login():
     # --- INITIALISATION ROBUSTE DU SUPER ADMIN GLOBAL ---
     db_init = SessionLocal()
     try:
-        admin_verif = db_init.query(User).filter(User.username == "admin").first()
+        admin_verif = db_init.query(User).filter(func.lower(User.username) == "admin").first()
         new_h = bcrypt.hashpw(
             "admin2026".encode("utf-8"), bcrypt.gensalt()
         ).decode("utf-8")
@@ -126,7 +126,7 @@ def afficher_login():
                                 username_cible = st.session_state.get("pending_username")
                                 user_obj = (
                                     db.query(User)
-                                    .filter(User.username == username_cible)
+                                    .filter(func.lower(User.username) == func.lower(username_cible))
                                     .first()
                                 )
                                 if user_obj:
@@ -191,7 +191,7 @@ def afficher_login():
                         try:
                             user = (
                                 db.query(User)
-                                .filter(User.username == clean_username)
+                                .filter(func.lower(User.username) == func.lower(clean_username))
                                 .first()
                             )
 
@@ -328,7 +328,7 @@ def afficher_login():
                             )
                             existing_user = (
                                 db_trial.query(User)
-                                .filter(User.username == clean_admin_user)
+                                .filter(func.lower(User.username) == func.lower(clean_admin_user))
                                 .first()
                             )
 
