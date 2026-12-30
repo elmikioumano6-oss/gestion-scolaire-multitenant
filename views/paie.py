@@ -1,10 +1,15 @@
+import base64
+from datetime import datetime
+import hashlib
+import io
+import mimetypes
+import os
 import re
 import unicodedata
-from datetime import datetime
 import streamlit as st
 import streamlit.components.v1 as components
 from database.db_config import SessionLocal
-from database.models import CahierTexte, Enseignant, School, User, Classe, Matiere, Depense
+from database.models import CahierTexte, Classe, Depense, Enseignant, Matiere, School, User
 from database.audit import log_action_erp
 
 MAPPING_MOIS = {
@@ -47,6 +52,35 @@ POSTES_ADMINISTRATIFS = [
 ]
 
 
+def _get_image_base64(path):
+    if path and os.path.exists(path):
+        with open(path, "rb") as image_file:
+            return base64.b64encode(image_file.read()).decode()
+    return ""
+
+
+def _couleur_hex_valide(valeur, defaut):
+    if not valeur:
+        return defaut
+    s = str(valeur).strip()
+    if re.fullmatch(r"#[0-9a-fA-F]{6}", s):
+        return s.upper()
+    if re.fullmatch(r"#[0-9a-fA-F]{3}", s):
+        return "#" + "".join(c * 2 for c in s[1:]).upper()
+    return defaut
+
+
+def _texte_contraste_sur_fond(hex_color, clair="#FFFFFF", sombre="#0F172A"):
+    hex_clean = _couleur_hex_valide(hex_color, "#000080").lstrip("#")
+    r, g, b = (int(hex_clean[i : i + 2], 16) / 255.0 for i in (0, 2, 4))
+
+    def _lin(c):
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+
+    luminance = 0.2126 * _lin(r) + 0.7152 * _lin(g) + 0.0722 * _lin(b)
+    return sombre if luminance > 0.36 else clair
+
+
 def normaliser_texte(texte):
     if not texte:
         return ""
@@ -55,6 +89,183 @@ def normaliser_texte(texte):
     s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
     s = re.sub(r"[^a-z0-9\s]", " ", s)
     return " ".join(s.split())
+
+
+def _resoudre_logo_ecole_b64(ecole, school_id, nom_ecole="", code_ecole=""):
+    if ecole:
+        for attr in ("logo_base64", "logo_data_uri"):
+            val = getattr(ecole, attr, None)
+            if val and str(val).strip():
+                s = str(val).strip()
+                if s.startswith("data:"):
+                    entete, _, donnees = s.partition(",")
+                    mime = entete.split(";")[0].replace("data:", "") or "image/png"
+                    return mime, donnees
+                return "image/png", s
+
+        for attr in ("logo_url", "logo_path", "logo"):
+            val = getattr(ecole, attr, None)
+            if val and str(val).strip():
+                s = str(val).strip()
+                if s.startswith("data:"):
+                    entete, _, donnees = s.partition(",")
+                    mime = entete.split(";")[0].replace("data:", "") or "image/png"
+                    return mime, donnees
+                if os.path.exists(s) and os.path.basename(s).lower() != "logo_actif_ecole.png":
+                    mime = mimetypes.guess_type(s)[0] or "image/png"
+                    b64 = _get_image_base64(s)
+                    if b64:
+                        return mime, b64
+
+    candidats_directs = {
+        1: ["Logo CSP-RAHMAT-FH.png"],
+        2: ["Logo L'ETOILE DU SUCCES.png"],
+        4: ["Logo CSP LE CHALLENGE.png"],
+        15: ["logo_ACADEMIE-ROYALE.png"],
+    }
+
+    candidats = list(candidats_directs.get(school_id, []))
+    if school_id is not None:
+        for ext in (".png", ".jpg", ".jpeg", ".webp"):
+            candidats.append(f"logo_{school_id}{ext}")
+
+    tokens = [
+        re.sub(r"[^a-z0-9]", "", normaliser_texte(v))
+        for v in (code_ecole, nom_ecole)
+        if v
+    ]
+    tokens = [t for t in tokens if len(t) > 2]
+
+    try:
+        fichiers = sorted(os.listdir("."))
+    except OSError:
+        fichiers = []
+
+    for fichier in fichiers:
+        bas = fichier.lower()
+        if bas == "logo_actif_ecole.png" or not bas.endswith((".png", ".jpg", ".jpeg", ".webp")):
+            continue
+        norm_f = re.sub(r"[^a-z0-9]", "", normaliser_texte(fichier))
+        if school_id != 1 and "rahmat" in norm_f:
+            continue
+        if any(t in norm_f for t in tokens):
+            candidats.append(fichier)
+
+    for chemin in candidats:
+        if chemin and os.path.exists(chemin):
+            mime = mimetypes.guess_type(chemin)[0] or "image/png"
+            b64 = _get_image_base64(chemin)
+            if b64:
+                return mime, b64
+
+    return "image/png", ""
+
+
+def _extraire_palette_depuis_b64(logo_b64, defaut_primaire="#800020", defaut_secondaire="#000080"):
+    if not logo_b64:
+        return defaut_primaire, defaut_secondaire
+    try:
+        from PIL import Image
+    except ImportError:
+        return defaut_primaire, defaut_secondaire
+
+    try:
+        raw = base64.b64decode(logo_b64, validate=False)
+        img = Image.open(io.BytesIO(raw)).convert("RGBA")
+        img.thumbnail((96, 96))
+
+        compteur = {}
+        for r, g, b, a in img.getdata():
+            if a < 128:
+                continue
+            if max(r, g, b) > 240 and min(r, g, b) > 220:
+                continue
+            if max(r, g, b) < 28:
+                continue
+            qr, qg, qb = (r // 24) * 24, (g // 24) * 24, (b // 24) * 24
+            saturation = (max(r, g, b) - min(r, g, b)) / max(1, max(r, g, b))
+            cle = (qr, qg, qb)
+            compteur[cle] = compteur.get(cle, 0.0) + (1.0 + 2.5 * saturation)
+
+        if not compteur:
+            return defaut_primaire, defaut_secondaire
+
+        palette = sorted(compteur.items(), key=lambda kv: kv[1], reverse=True)
+        primaire = "#{:02X}{:02X}{:02X}".format(*palette[0][0])
+
+        secondaire = defaut_secondaire
+        for (r, g, b), _ in palette[1:]:
+            cand = "#{:02X}{:02X}{:02X}".format(r, g, b)
+            dist = (
+                abs(r - palette[0][0][0])
+                + abs(g - palette[0][0][1])
+                + abs(b - palette[0][0][2])
+            )
+            if dist >= 75:
+                secondaire = cand
+                break
+
+        return _couleur_hex_valide(primaire, defaut_primaire), _couleur_hex_valide(
+            secondaire, defaut_secondaire
+        )
+    except Exception:
+        return defaut_primaire, defaut_secondaire
+
+
+def _resoudre_charte_paie(db, school_id):
+    ecole = (
+        db.query(School).filter(School.id == school_id).first()
+        if school_id
+        else db.query(School).order_by(School.id).first()
+    )
+    resolved_id = ecole.id if ecole else (school_id or 1)
+    nom_ecole = (getattr(ecole, "nom", None) or "COMPLEXE SCOLAIRE PRIVE RAHMAT-FH").upper()
+    code_ecole = getattr(ecole, "code", "") or ""
+    adresse_ecole = (
+        getattr(ecole, "adresse", None) or "QUARTIER AEROPORT NIAMEY-NIGER"
+    ).upper()
+
+    logo_mime, logo_b64 = _resoudre_logo_ecole_b64(ecole, resolved_id, nom_ecole, code_ecole)
+    sig_logo = hashlib.md5(logo_b64.encode("utf-8")).hexdigest()[:12] if logo_b64 else "none"
+    maj_db = str(getattr(ecole, "updated_at", "") or "") if ecole else ""
+    col_db_p = str(
+        getattr(ecole, "couleur_primaire", None)
+        or getattr(ecole, "primary_color", None)
+        or ""
+    )
+    col_db_s = str(
+        getattr(ecole, "couleur_secondaire", None)
+        or getattr(ecole, "secondary_color", None)
+        or ""
+    )
+
+    cache_palette = st.session_state.setdefault("_palette_logos_ecole", {})
+    cache_key = f"{resolved_id}:{sig_logo}:{maj_db}:{col_db_p}:{col_db_s}"
+    if cache_key not in cache_palette:
+        cache_palette[cache_key] = _extraire_palette_depuis_b64(logo_b64)
+    auto_primaire, auto_secondaire = cache_palette[cache_key]
+
+    couleur_primaire = _couleur_hex_valide(col_db_p, auto_primaire)
+    couleur_secondaire = _couleur_hex_valide(col_db_s, auto_secondaire)
+    texte_primaire = _texte_contraste_sur_fond(couleur_primaire)
+    texte_secondaire = _texte_contraste_sur_fond(couleur_secondaire)
+
+    logo_img_tag = (
+        f'<img src="data:{logo_mime};base64,{logo_b64}" style="max-height:44px;max-width:44px;object-fit:contain;" />'
+        if logo_b64
+        else ""
+    )
+
+    return {
+        "ecole": ecole,
+        "nom_ecole": nom_ecole,
+        "adresse_ecole": adresse_ecole,
+        "logo_img_tag": logo_img_tag,
+        "primaire": couleur_primaire,
+        "secondaire": couleur_secondaire,
+        "texte_primaire": texte_primaire,
+        "texte_secondaire": texte_secondaire,
+    }
 
 
 def est_role_administratif(role_ou_poste):
@@ -282,17 +493,15 @@ def afficher_etat_paie_administration(mois, date_paie):
     num_mois, annee_mois = extraire_periode_mois(mois)
     db = SessionLocal()
     try:
-        ecole = (
-            db.query(School).filter(School.id == school_id).first()
-            if school_id
-            else db.query(School).first()
-        )
-        nom_ecole = ecole.nom.upper() if ecole else "COMPLEXE SCOLAIRE PRIVE RAHMAT-FH"
-        adresse_ecole = (
-            getattr(ecole, "adresse", "QUARTIER AEROPORT NIAMEY-NIGER").upper()
-            if ecole
-            else "QUARTIER AEROPORT NIAMEY-NIGER"
-        )
+        charte = _resoudre_charte_paie(db, school_id)
+        nom_ecole = charte["nom_ecole"]
+        adresse_ecole = charte["adresse_ecole"]
+        logo_img_tag = charte["logo_img_tag"]
+        couleur_primaire = charte["primaire"]
+        couleur_secondaire = charte["secondaire"]
+        texte_primaire = charte["texte_primaire"]
+        texte_secondaire = charte["texte_secondaire"]
+
         utilisateurs_query = db.query(User)
         if school_id:
             utilisateurs_query = utilisateurs_query.filter(User.school_id == school_id)
@@ -359,18 +568,18 @@ def afficher_etat_paie_administration(mois, date_paie):
                 )
         html_content = (
             "<!DOCTYPE html><html><head><meta charset='utf-8'>"
-            + "<style>@page { size: A4 landscape; margin: 10mm; } body { font-family: Arial, sans-serif; } "
+            + "<style>@page { size: A4 landscape; margin: 10mm; } body { font-family: Arial, sans-serif; color: #0F172A; } "
             + "table { width: 100%; border-collapse: collapse; font-size: 0.75rem; margin-top: 10px; } "
-            + "th, td { border: 1px solid #000080; padding: 6px 8px; } "
-            + "th { background-color: #800020; color: #FFFFFF; text-align: center; }</style></head><body>"
+            + f"th, td {{ border: 1px solid {couleur_secondaire}; padding: 6px 8px; }} "
+            + f"th {{ background-color: {couleur_primaire}; color: {texte_primaire}; text-align: center; }}</style></head><body>"
             + "<div style='text-align:center; margin-bottom:15px;'>"
-            + "<button onclick='window.print()' style='background:#000080; color:white; padding:10px 24px; font-weight:bold; border:none; border-radius:6px; cursor:pointer;'>Imprimer</button></div>"
-            + "<div style='width:277mm; margin:0 auto; background:#FFF; padding:12mm; border:1.5px solid #000080;'>"
-            + "<table><tr><td style='border:none; font-weight:bold;'>" + nom_ecole + "<br>" + adresse_ecole + "</td>"
+            + f"<button onclick='window.print()' style='background:{couleur_secondaire}; color:{texte_secondaire}; padding:10px 24px; font-weight:bold; border:none; border-radius:6px; cursor:pointer;'>Imprimer</button></div>"
+            + f"<div style='width:277mm; margin:0 auto; background:#FFF; padding:12mm; border:1.5px solid {couleur_secondaire};'>"
+            + "<table><tr><td style='border:none; display:flex; align-items:center; gap:10px; font-weight:bold;'>" + logo_img_tag + "<span>" + nom_ecole + "<br>" + adresse_ecole + "</span></td>"
             + "<td style='border:none; text-align:right;'><b>ETAT DE PAIE - ADMINISTRATIF</b><br>Mois : <b>" + str(mois) + "</b><br>Date : <b>" + date_paie.strftime("%d/%m/%Y") + "</b></td></tr></table>"
             + "<table><thead><tr><th>N°</th><th>Nom & Prénom</th><th>Poste</th><th>Salaire de Base</th><th>Primes</th><th>Acomptes</th><th>Net à Payer</th><th>Signature</th></tr></thead>"
             + "<tbody>" + lignes_html + "</tbody>"
-            + "<tfoot><tr style='background:#000080; color:#FFF; font-weight:bold;'><td colspan='6' style='text-align:right;'>TOTAL GENERAL :</td>"
+            + f"<tfoot><tr style='background:{couleur_secondaire}; color:{texte_secondaire}; font-weight:bold;'><td colspan='6' style='text-align:right;'>TOTAL GENERAL :</td>"
             + "<td style='text-align:right;'>" + format_fcfa(total_net_global) + " FCFA</td><td></td></tr></tfoot></table></div></body></html>"
         )
         components.html(html_content, height=620, scrolling=True)
@@ -384,17 +593,15 @@ def afficher_etat_paie_vacataires(mois, date_paie, cycle_filtre="Tous les cycles
     school_id = st.session_state.get("school_id")
     db = SessionLocal()
     try:
-        ecole = (
-            db.query(School).filter(School.id == school_id).first()
-            if school_id
-            else db.query(School).first()
-        )
-        nom_ecole = ecole.nom.upper() if ecole else "COMPLEXE SCOLAIRE PRIVE RAHMAT-FH"
-        adresse_ecole = (
-            getattr(ecole, "adresse", "QUARTIER AEROPORT NIAMEY-NIGER").upper()
-            if ecole
-            else "QUARTIER AEROPORT NIAMEY-NIGER"
-        )
+        charte = _resoudre_charte_paie(db, school_id)
+        nom_ecole = charte["nom_ecole"]
+        adresse_ecole = charte["adresse_ecole"]
+        logo_img_tag = charte["logo_img_tag"]
+        couleur_primaire = charte["primaire"]
+        couleur_secondaire = charte["secondaire"]
+        texte_primaire = charte["texte_primaire"]
+        texte_secondaire = charte["texte_secondaire"]
+
         enseignants_query = db.query(Enseignant)
         if school_id:
             enseignants_query = enseignants_query.filter(Enseignant.school_id == school_id)
@@ -725,18 +932,18 @@ def afficher_etat_paie_vacataires(mois, date_paie, cycle_filtre="Tous les cycles
         titre_bouton_imprimer = f"Imprimer l'État Officiel de Paie - Vacataires ({cycle_filtre})"
         html_content = (
             "<!DOCTYPE html><html><head><meta charset='utf-8'>"
-            + "<style>@page { size: A4 landscape; margin: 10mm; } body { font-family: Arial, sans-serif; } "
+            + "<style>@page { size: A4 landscape; margin: 10mm; } body { font-family: Arial, sans-serif; color: #0F172A; } "
             + "table { width: 100%; border-collapse: collapse; font-size: 0.75rem; margin-top: 10px; } "
-            + "th, td { border: 1px solid #000080; padding: 6px 8px; } "
-            + "th { background-color: #800020; color: #FFFFFF; text-align: center; }</style></head><body>"
+            + f"th, td {{ border: 1px solid {couleur_secondaire}; padding: 6px 8px; }} "
+            + f"th {{ background-color: {couleur_primaire}; color: {texte_primaire}; text-align: center; }}</style></head><body>"
             + "<div style='text-align:center; margin-bottom:15px;'>"
-            + "<button onclick='window.print()' style='background:#000080; color:white; padding:10px 24px; font-weight:bold; border:none; border-radius:6px; cursor:pointer;'>" + titre_bouton_imprimer + "</button></div>"
-            + "<div style='width:277mm; margin:0 auto; background:#FFF; padding:12mm; border:1.5px solid #000080;'>"
-            + "<table><tr><td style='border:none; font-weight:bold;'>" + nom_ecole + "<br>" + adresse_ecole + "</td>"
+            + f"<button onclick='window.print()' style='background:{couleur_secondaire}; color:{texte_secondaire}; padding:10px 24px; font-weight:bold; border:none; border-radius:6px; cursor:pointer;'>" + titre_bouton_imprimer + "</button></div>"
+            + f"<div style='width:277mm; margin:0 auto; background:#FFF; padding:12mm; border:1.5px solid {couleur_secondaire};'>"
+            + "<table><tr><td style='border:none; display:flex; align-items:center; gap:10px; font-weight:bold;'>" + logo_img_tag + "<span>" + nom_ecole + "<br>" + adresse_ecole + "</span></td>"
             + "<td style='border:none; text-align:right;'><b>ÉTAT RÉCAPITULATIF DE PAIE - VACATAIRES (" + cycle_upper_str + ")</b><br>Période : <b>" + str(mois) + "</b><br>Date d'édition : <b>" + date_paie.strftime("%d/%m/%Y") + "</b></td></tr></table>"
             + "<table><thead><tr><th>N°</th><th>Nom & Prénom</th><th>Matières Enseignées</th><th>Volume Horaire</th><th>Taux Horaire</th><th>Montant Brut</th><th>Retenues</th><th>Acomptes</th><th>Net à Payer (FCFA)</th><th>Visa & Signature</th></tr></thead>"
             + "<tbody>" + lignes_html + "</tbody>"
-            + "<tfoot><tr style='background:#000080; color:#FFF; font-weight:bold;'><td colspan='3' style='text-align:right;'>TOTAUX GLOBAUX :</td>"
+            + f"<tfoot><tr style='background:{couleur_secondaire}; color:{texte_secondaire}; font-weight:bold;'><td colspan='3' style='text-align:right;'>TOTAUX GLOBAUX :</td>"
             + "<td style='text-align:center;'>" + f"{total_heures_global:g} h" + "</td><td colspan='4' style='text-align:right;'>TOTAL GÉNÉRAL NET :</td>"
             + "<td style='text-align:right;'>" + format_fcfa(total_net_global) + " FCFA</td><td></td></tr></tfoot></table></div></body></html>"
         )
@@ -745,62 +952,3 @@ def afficher_etat_paie_vacataires(mois, date_paie, cycle_filtre="Tous les cycles
         st.error(f"Erreur technique (Vacataires) : {e}")
     finally:
         db.close()
-
-
-def afficher_paie():
-    st.subheader("Édition des États de Paie Mensuels")
-    st.markdown(
-        "Générez et imprimez les états récapitulatifs globaux directement connectés aux données de l'établissement."
-    )
-    st.markdown("---")
-    try:
-        col1, col2, col3, col4 = st.columns(4)
-        with col1:
-            type_etat = st.radio(
-                "Catégorie :",
-                ["Personnel Administratif", "Enseignants Vacataires"],
-                horizontal=True,
-                key="radio_type_etat_paie_v7",
-            )
-        with col2:
-            mois_options = [
-                "Septembre 2026",
-                "Octobre 2026",
-                "Novembre 2026",
-                "Décembre 2026",
-                "Janvier 2027",
-                "Février 2027",
-                "Mars 2027",
-                "Avril 2027",
-                "Mai 2027",
-                "Juin 2027",
-                "Juillet 2027",
-                "Août 2027",
-            ]
-            mois_selectionne = st.selectbox(
-                "Mois :",
-                mois_options,
-                index=2,
-                key="select_mois_paie_v7",
-            )
-        with col3:
-            date_versement = st.date_input(
-                "Date de versement :", value=datetime.today(), key="date_versement_paie_v7"
-            )
-        with col4:
-            cycle_filtre = st.selectbox(
-                "Filtrer par cycle :",
-                ["Tous les cycles", "Collège Uniquement", "Lycée Uniquement"],
-                index=0,
-                key="select_cycle_paie_v7",
-            )
-        st.markdown("---")
-        if type_etat == "Personnel Administratif":
-            afficher_etat_paie_administration(mois_selectionne, date_versement)
-        else:
-            afficher_etat_paie_vacataires(mois_selectionne, date_versement, cycle_filtre)
-    except Exception as e:
-        st.error(f"Une erreur est survenue dans le module de paie : {e}")
-
-
-afficher_fiches_de_paie = afficher_paie
