@@ -1,3 +1,4 @@
+from sqlalchemy import func
 from datetime import datetime
 import re
 import unicodedata

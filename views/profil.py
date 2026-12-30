@@ -1,3 +1,4 @@
+from sqlalchemy import func
 import streamlit as st
 import bcrypt
 from database.db_config import SessionLocal
