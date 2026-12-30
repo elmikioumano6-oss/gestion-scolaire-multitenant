@@ -36,10 +36,41 @@ def slugify_school_name(school_name: str | None, school_id: int | str | None = N
     return f"ecole_{school_id}" if school_id is not None else "etablissement"
 
 
+def _configurer_impression_a4_paysage(
+    ws,
+    *,
+    fit_height: int = 1,
+    print_title_rows: str | None = None,
+    footer_text: str = "",
+) -> None:
+    ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = fit_height
+
+    ws.page_margins.left = 0.25
+    ws.page_margins.right = 0.25
+    ws.page_margins.top = 0.3
+    ws.page_margins.bottom = 0.3
+    ws.page_margins.header = 0.15
+    ws.page_margins.footer = 0.15
+
+    if print_title_rows:
+        ws.print_title_rows = print_title_rows
+
+    if footer_text:
+        ws.oddFooter.center.text = footer_text
+        ws.oddFooter.center.size = 8
+        ws.oddFooter.right.text = "Page &P / &N"
+        ws.oddFooter.right.size = 8
+
+
 def generer_modele_excel_eleves(
     school_name: str | None = None,
     school_id: int | str | None = None,
     annee_scolaire: str = "2026-2027",
+    fit_single_page: bool = True,
 ) -> bytes:
     ecole_label = (str(school_name or "").strip()) or (
         f"Établissement #{school_id}" if school_id is not None else "Établissement partenaire"
@@ -118,6 +149,14 @@ def generer_modele_excel_eleves(
     for col_idx, width in widths.items():
         ws.column_dimensions[get_column_letter(col_idx)].width = width
 
+    footer_motto = "EXCELLENCE-PERSEVERANCE-REUSSITE"
+    _configurer_impression_a4_paysage(
+        ws,
+        fit_height=1 if fit_single_page else 0,
+        print_title_rows="1:3",
+        footer_text=f"{ecole_label} — {footer_motto}",
+    )
+
     ws_info = wb.create_sheet(title="Instructions")
     ws_info.views.sheetView[0].showGridLines = True
     notes = [
@@ -143,6 +182,12 @@ def generer_modele_excel_eleves(
         c2.border = border
     ws_info.column_dimensions["A"].width = 24
     ws_info.column_dimensions["B"].width = 76
+
+    _configurer_impression_a4_paysage(
+        ws_info,
+        fit_height=1,
+        footer_text=f"{ecole_label} — {footer_motto}",
+    )
 
     buffer = BytesIO()
     wb.save(buffer)
