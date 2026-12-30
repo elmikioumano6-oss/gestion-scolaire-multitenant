@@ -1,4 +1,10 @@
+import base64
 from datetime import datetime
+import hashlib
+import io
+import mimetypes
+import os
+import re
 import unicodedata
 import pandas as pd
 import streamlit as st
@@ -34,8 +40,169 @@ BAREME_STANDARD = {
     "eps": 70,
     "economie familiale et sociale": 35,
     "education civique et morale": 35,
-    "conduite": 0
+    "conduite": 0,
 }
+
+
+def get_image_base64(path):
+    if path and os.path.exists(path):
+        with open(path, "rb") as image_file:
+            return base64.b64encode(image_file.read()).decode()
+    return ""
+
+
+def _normaliser_texte(texte):
+    if not texte:
+        return ""
+    nfkd = unicodedata.normalize("NFKD", str(texte))
+    sans_accent = "".join([c for c in nfkd if not unicodedata.combining(c)])
+    return " ".join(sans_accent.lower().replace("-", " ").replace("_", " ").split())
+
+
+def _couleur_hex_valide(valeur, defaut):
+    if not valeur:
+        return defaut
+    s = str(valeur).strip()
+    if re.fullmatch(r"#[0-9a-fA-F]{6}", s):
+        return s.upper()
+    if re.fullmatch(r"#[0-9a-fA-F]{3}", s):
+        return "#" + "".join(c * 2 for c in s[1:]).upper()
+    return defaut
+
+
+def _texte_contraste_sur_fond(hex_color, clair="#FFFFFF", sombre="#0F172A"):
+    hex_clean = _couleur_hex_valide(hex_color, "#000080").lstrip("#")
+    r, g, b = (int(hex_clean[i : i + 2], 16) / 255.0 for i in (0, 2, 4))
+
+    def _lin(c):
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+
+    luminance = 0.2126 * _lin(r) + 0.7152 * _lin(g) + 0.0722 * _lin(b)
+    return sombre if luminance > 0.36 else clair
+
+
+def _resoudre_logo_ecole_b64(ecole, school_id, nom_ecole="", code_ecole=""):
+    """Retourne (mime, base64) du logo propre à school_id sans fuite vers CSP RAHMAT-FH."""
+    if ecole:
+        for attr in ("logo_base64", "logo_data_uri"):
+            val = getattr(ecole, attr, None)
+            if val and str(val).strip():
+                s = str(val).strip()
+                if s.startswith("data:"):
+                    entete, _, donnees = s.partition(",")
+                    mime = entete.split(";")[0].replace("data:", "") or "image/png"
+                    return mime, donnees
+                return "image/png", s
+
+        for attr in ("logo_url", "logo_path", "logo"):
+            val = getattr(ecole, attr, None)
+            if val and str(val).strip():
+                s = str(val).strip()
+                if s.startswith("data:"):
+                    entete, _, donnees = s.partition(",")
+                    mime = entete.split(";")[0].replace("data:", "") or "image/png"
+                    return mime, donnees
+                if os.path.exists(s) and os.path.basename(s).lower() != "logo_actif_ecole.png":
+                    mime = mimetypes.guess_type(s)[0] or "image/png"
+                    b64 = get_image_base64(s)
+                    if b64:
+                        return mime, b64
+
+    candidats_directs = {
+        1: ["Logo CSP-RAHMAT-FH.png"],
+        2: ["Logo L'ETOILE DU SUCCES.png"],
+        4: ["Logo CSP LE CHALLENGE.png"],
+        15: ["logo_ACADEMIE-ROYALE.png"],
+    }
+
+    candidats = list(candidats_directs.get(school_id, []))
+    if school_id is not None:
+        for ext in (".png", ".jpg", ".jpeg", ".webp"):
+            candidats.append(f"logo_{school_id}{ext}")
+
+    tokens = [
+        re.sub(r"[^a-z0-9]", "", _normaliser_texte(v))
+        for v in (code_ecole, nom_ecole)
+        if v
+    ]
+    tokens = [t for t in tokens if len(t) > 2]
+
+    try:
+        fichiers = sorted(os.listdir("."))
+    except OSError:
+        fichiers = []
+
+    for fichier in fichiers:
+        bas = fichier.lower()
+        if bas == "logo_actif_ecole.png" or not bas.endswith((".png", ".jpg", ".jpeg", ".webp")):
+            continue
+        norm_f = re.sub(r"[^a-z0-9]", "", _normaliser_texte(fichier))
+        if school_id != 1 and "rahmat" in norm_f:
+            continue
+        if any(t in norm_f for t in tokens):
+            candidats.append(fichier)
+
+    for chemin in candidats:
+        if chemin and os.path.exists(chemin):
+            mime = mimetypes.guess_type(chemin)[0] or "image/png"
+            b64 = get_image_base64(chemin)
+            if b64:
+                return mime, b64
+
+    return "image/png", ""
+
+
+def _extraire_palette_depuis_b64(logo_b64, defaut_primaire="#800020", defaut_secondaire="#000080"):
+    """Extrait (primaire, secondaire) depuis le logo encodé en base64."""
+    if not logo_b64:
+        return defaut_primaire, defaut_secondaire
+    try:
+        from PIL import Image
+    except ImportError:
+        return defaut_primaire, defaut_secondaire
+
+    try:
+        raw = base64.b64decode(logo_b64, validate=False)
+        img = Image.open(io.BytesIO(raw)).convert("RGBA")
+        img.thumbnail((96, 96))
+
+        compteur = {}
+        for r, g, b, a in img.getdata():
+            if a < 128:
+                continue
+            if max(r, g, b) > 240 and min(r, g, b) > 220:
+                continue
+            if max(r, g, b) < 28:
+                continue
+            qr, qg, qb = (r // 24) * 24, (g // 24) * 24, (b // 24) * 24
+            saturation = (max(r, g, b) - min(r, g, b)) / max(1, max(r, g, b))
+            cle = (qr, qg, qb)
+            compteur[cle] = compteur.get(cle, 0.0) + (1.0 + 2.5 * saturation)
+
+        if not compteur:
+            return defaut_primaire, defaut_secondaire
+
+        palette = sorted(compteur.items(), key=lambda kv: kv[1], reverse=True)
+        primaire = "#{:02X}{:02X}{:02X}".format(*palette[0][0])
+
+        secondaire = defaut_secondaire
+        for (r, g, b), _ in palette[1:]:
+            cand = "#{:02X}{:02X}{:02X}".format(r, g, b)
+            dist = (
+                abs(r - palette[0][0][0])
+                + abs(g - palette[0][0][1])
+                + abs(b - palette[0][0][2])
+            )
+            if dist >= 75:
+                secondaire = cand
+                break
+
+        return _couleur_hex_valide(primaire, defaut_primaire), _couleur_hex_valide(
+            secondaire, defaut_secondaire
+        )
+    except Exception:
+        return defaut_primaire, defaut_secondaire
+
 
 def normaliser_chaine(texte):
     if not texte or pd.isna(texte):
@@ -44,46 +211,19 @@ def normaliser_chaine(texte):
     sans_accent = "".join([c for c in nfkd if not unicodedata.combining(c)])
     return " ".join(sans_accent.lower().replace("-", " ").replace("_", " ").split())
 
+
 def parse_duree_seance(duree_c):
     if not duree_c:
         return 1.0
-    chiffres = "".join([c for c in str(duree_c) if c.isdigit() or c == '.'])
+    chiffres = "".join([c for c in str(duree_c) if c.isdigit() or c == "."])
     try:
         val = float(chiffres)
         return val if val > 0 else 1.0
     except ValueError:
         return 1.0
 
+
 def afficher_supervision_cahier():
-    st.markdown("""
-    <style>
-        .audit-card {
-            background: linear-gradient(135deg, #141e30 0%, #243b55 100%);
-            border-radius: 12px;
-            padding: 20px;
-            color: white;
-            box-shadow: 0 4px 10px rgba(0, 0, 0, 0.2);
-            margin-bottom: 25px;
-            display: flex;
-            align-items: center;
-            border-left: 5px solid #d4af37;
-        }
-        .audit-card h2 { margin: 0; color: #ffffff; font-weight: 600; font-size: 1.8rem; padding-bottom: 5px; }
-        .audit-card p { margin: 0; opacity: 0.9; font-size: 1rem; color: #e2e8f0; }
-        .filter-box {
-            background-color: rgba(255,255,255,0.03);
-            border: 1px solid rgba(255,255,255,0.1);
-            border-radius: 10px;
-            padding: 15px 20px;
-            margin-bottom: 20px;
-        }
-    </style>
-    """, unsafe_allow_html=True)
-
-    st.markdown("## 📋 Contrôle d'Inspection Pédagogique & Registre Officiel")
-    st.markdown("Portail officiel d'audit aux normes internationales (SIA) pour la direction, le censeur et les inspecteurs.")
-    st.markdown("---")
-
     school_id = st.session_state.get("school_id")
     is_super_admin = st.session_state.get("is_super_admin", False)
     cycle_en_cours = st.session_state.get("cycle_actif", "Collège")
@@ -96,22 +236,95 @@ def afficher_supervision_cahier():
     try:
         resolved_school_id = school_id if school_id else 1
         if is_super_admin and not school_id:
-            ecole_defaut = db.query(School).first()
+            ecole_defaut = db.query(School).order_by(School.id).first()
             if ecole_defaut:
                 resolved_school_id = ecole_defaut.id
 
         ecole_courante = db.query(School).filter(School.id == resolved_school_id).first()
-        school_name = ecole_courante.nom.upper() if ecole_courante else "COMPLEXE SCOLAIRE PRIVE RAHMAT-FH"
-        school_devise = ecole_courante.devise if ecole_courante else "Excellence - Persévérance - Réussite"
-        school_adresse = getattr(ecole_courante, "adresse", "QUARTIER AEROPORT NIAMEY-NIGER").upper() if ecole_courante else "QUARTIER AEROPORT NIAMEY-NIGER"
+        school_name = ecole_courante.nom.upper() if ecole_courante and ecole_courante.nom else "COMPLEXE SCOLAIRE PRIVE RAHMAT-FH"
+        code_ecole = getattr(ecole_courante, "code", "") or "" if ecole_courante else ""
+        school_devise = ecole_courante.devise if ecole_courante and ecole_courante.devise else "Excellence - Persévérance - Réussite"
+        school_adresse = (
+            getattr(ecole_courante, "adresse", "QUARTIER AEROPORT NIAMEY-NIGER") or "QUARTIER AEROPORT NIAMEY-NIGER"
+        ).upper()
 
-        annee_active = db.query(AnneeScolaire).filter(
-            AnneeScolaire.school_id == resolved_school_id,
-            AnneeScolaire.active == True,
-        ).first()
+        logo_mime, logo_b64 = _resoudre_logo_ecole_b64(
+            ecole_courante, resolved_school_id, school_name, code_ecole
+        )
+        sig_logo = hashlib.md5(logo_b64.encode("utf-8")).hexdigest()[:12] if logo_b64 else "none"
+        maj_db = str(getattr(ecole_courante, "updated_at", "") or "") if ecole_courante else ""
+        col_db_p = str(
+            getattr(ecole_courante, "couleur_primaire", None)
+            or getattr(ecole_courante, "primary_color", None)
+            or ""
+        )
+        col_db_s = str(
+            getattr(ecole_courante, "couleur_secondaire", None)
+            or getattr(ecole_courante, "secondary_color", None)
+            or ""
+        )
+
+        cache_palette = st.session_state.setdefault("_palette_logos_ecole", {})
+        cache_key = f"{resolved_school_id}:{sig_logo}:{maj_db}:{col_db_p}:{col_db_s}"
+        if cache_key not in cache_palette:
+            cache_palette[cache_key] = _extraire_palette_depuis_b64(logo_b64)
+        auto_primaire, auto_secondaire = cache_palette[cache_key]
+
+        couleur_primaire = _couleur_hex_valide(col_db_p, auto_primaire)
+        couleur_secondaire = _couleur_hex_valide(col_db_s, auto_secondaire)
+        texte_sur_primaire = _texte_contraste_sur_fond(couleur_primaire)
+        texte_sur_secondaire = _texte_contraste_sur_fond(couleur_secondaire)
+
+        logo_img_tag = (
+            f'<img src="data:{logo_mime};base64,{logo_b64}" style="max-height: 48px; max-width: 48px; object-fit: contain;" />'
+            if logo_b64
+            else "<b>LOGO</b>"
+        )
+
+        st.markdown(
+            f"""
+            <style>
+                .audit-card {{
+                    background: linear-gradient(135deg, {couleur_secondaire} 0%, {couleur_primaire} 100%);
+                    border-radius: 12px;
+                    padding: 20px;
+                    color: {texte_sur_primaire};
+                    box-shadow: 0 4px 10px rgba(0, 0, 0, 0.2);
+                    margin-bottom: 25px;
+                    display: flex;
+                    align-items: center;
+                    border-left: 5px solid {couleur_secondaire};
+                }}
+                .audit-card h2 {{ margin: 0; color: {texte_sur_primaire}; font-weight: 600; font-size: 1.8rem; padding-bottom: 5px; }}
+                .audit-card p {{ margin: 0; opacity: 0.95; font-size: 1rem; color: {texte_sur_primaire}; }}
+                .filter-box {{
+                    background-color: rgba(255,255,255,0.03);
+                    border: 1px solid rgba(255,255,255,0.1);
+                    border-radius: 10px;
+                    padding: 15px 20px;
+                    margin-bottom: 20px;
+                }}
+            </style>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        st.markdown("## 📋 Contrôle d'Inspection Pédagogique & Registre Officiel")
+        st.markdown("Portail officiel d'audit aux normes internationales (SIA) pour la direction, le censeur et les inspecteurs.")
+        st.markdown("---")
+
+        annee_active = (
+            db.query(AnneeScolaire)
+            .filter(
+                AnneeScolaire.school_id == resolved_school_id,
+                AnneeScolaire.active == True,
+            )
+            .first()
+        )
         libelle_annee = annee_active.libelle if annee_active else "2026-2027"
 
-        st.markdown(f"""
+        st.markdown(
+            f"""
             <div class="audit-card">
                 <div style="font-size: 3.5rem; margin-right: 25px;">🏛️</div>
                 <div>
@@ -119,9 +332,15 @@ def afficher_supervision_cahier():
                     <p>Devise : <i>{school_devise}</i> | Année Scolaire : <b>{libelle_annee}</b> | {school_adresse}</p>
                 </div>
             </div>
-        """, unsafe_allow_html=True)
+            """,
+            unsafe_allow_html=True,
+        )
 
-        classes_cycle = db.query(Classe).filter(Classe.school_id == resolved_school_id, Classe.cycle == cycle_en_cours).all()
+        classes_cycle = (
+            db.query(Classe)
+            .filter(Classe.school_id == resolved_school_id, Classe.cycle == cycle_en_cours)
+            .all()
+        )
         if not classes_cycle:
             st.warning(f"⚠️ Aucune classe enregistrée pour le cycle **{cycle_en_cours}**.")
             return
@@ -132,19 +351,38 @@ def afficher_supervision_cahier():
         col_f1, col_f2 = st.columns(2)
         with col_f1:
             noms_classes = [c.libelle or getattr(c, "nom", f"Classe {c.id}") for c in classes_cycle]
-            classe_suivie = st.selectbox("Sélectionner la classe à inspecter", noms_classes, key="sup_classe_select")
+            classe_suivie = st.selectbox(
+                "Sélectionner la classe à inspecter",
+                noms_classes,
+                key=f"sup_classe_select_{resolved_school_id}_{cycle_en_cours}",
+            )
         with col_f2:
-            periode_inspection = st.selectbox("Période d'évaluation / Semestre", ["Année complète", "Semestre 1", "Semestre 2"], key="sup_periode_select")
-        st.markdown('</div>', unsafe_allow_html=True)
+            periode_inspection = st.selectbox(
+                "Période d'évaluation / Semestre",
+                ["Année complète", "Semestre 1", "Semestre 2"],
+                key=f"sup_periode_select_{resolved_school_id}",
+            )
+        st.markdown("</div>", unsafe_allow_html=True)
 
-        classe_obj = next((c for c in classes_cycle if (c.libelle or getattr(c, "nom", f"Classe {c.id}")) == classe_suivie), None)
+        classe_obj = next(
+            (c for c in classes_cycle if (c.libelle or getattr(c, "nom", f"Classe {c.id}")) == classe_suivie),
+            None,
+        )
         if not classe_obj:
             st.warning("⚠️ Classe sélectionnée invalide.")
             return
 
-        matieres_classe = db.query(Matiere).filter(Matiere.classe_id == classe_obj.id, Matiere.school_id == resolved_school_id).all()
+        matieres_classe = (
+            db.query(Matiere)
+            .filter(Matiere.classe_id == classe_obj.id, Matiere.school_id == resolved_school_id)
+            .all()
+        )
         if not matieres_classe:
-            matieres_classe = db.query(Matiere).filter(Matiere.cycle == cycle_en_cours, Matiere.school_id == resolved_school_id).all()
+            matieres_classe = (
+                db.query(Matiere)
+                .filter(Matiere.cycle == cycle_en_cours, Matiere.school_id == resolved_school_id)
+                .all()
+            )
 
         all_programmes = db.query(Programme).filter(Programme.school_id == resolved_school_id).all()
         enseignants_db = db.query(Enseignant).filter(Enseignant.school_id == resolved_school_id).all()
@@ -156,14 +394,16 @@ def afficher_supervision_cahier():
             st.info(f"Aucune matière configurée pour la classe de **{classe_suivie}**.")
             return
 
-        # Association officielle des enseignants par matière
         enseignant_par_mat = {}
         for mat in matieres_classe:
             nom_ens_officiel = "Non assigné"
             ens_id_mat = getattr(mat, "enseignant_id", None)
             if ens_id_mat and ens_id_mat in dict_enseignants:
                 e_obj = dict_enseignants[ens_id_mat]
-                nom_ens_officiel = f"{str(getattr(e_obj, 'nom', '')).strip().upper()} {str(getattr(e_obj, 'prenom', '')).strip().title()}".strip()
+                nom_ens_officiel = (
+                    f"{str(getattr(e_obj, 'nom', '')).strip().upper()} "
+                    f"{str(getattr(e_obj, 'prenom', '')).strip().title()}"
+                ).strip()
             enseignant_par_mat[mat.id] = nom_ens_officiel
 
         libelle_classe_norm = normaliser_chaine(classe_suivie)
@@ -223,9 +463,12 @@ def afficher_supervision_cahier():
                 matched_ens_id = getattr(entry, "enseignant_id", None)
                 if matched_ens_id and matched_ens_id in dict_enseignants:
                     ens_obj = dict_enseignants[matched_ens_id]
-                    enseignant_par_mat[matched_mat_id] = f"{str(getattr(ens_obj, 'nom', '')).strip().upper()} {str(getattr(ens_obj, 'prenom', '')).strip().title()}".strip()
+                    enseignant_par_mat[matched_mat_id] = (
+                        f"{str(getattr(ens_obj, 'nom', '')).strip().upper()} "
+                        f"{str(getattr(ens_obj, 'prenom', '')).strip().title()}"
+                    ).strip()
 
-            duree_val = parse_duree_seance(getattr(entry, 'duree_seance', getattr(entry, 'duree', 1.0)))
+            duree_val = parse_duree_seance(getattr(entry, "duree_seance", getattr(entry, "duree", 1.0)))
             heures_realisees_par_mat[matched_mat_id] += duree_val
             entrees_par_mat[matched_mat_id].append(entry)
 
@@ -244,19 +487,21 @@ def afficher_supervision_cahier():
             else:
                 prog_obj = None
                 for p in all_programmes:
-                    p_classe = str(getattr(p, 'classe', ''))
-                    p_code = str(getattr(p, 'code_matiere', ''))
-                    p_mat = str(getattr(p, 'matiere', ''))
-                    p_nom_mat = str(getattr(p, 'nom_matiere', ''))
+                    p_classe = str(getattr(p, "classe", ""))
+                    p_code = str(getattr(p, "code_matiere", ""))
+                    p_mat = str(getattr(p, "matiere", ""))
+                    p_nom_mat = str(getattr(p, "nom_matiere", ""))
                     texte_ligne = normaliser_chaine(p_classe + " " + p_code + " " + p_mat + " " + p_nom_mat)
-                    
+
                     p_nom = normaliser_chaine(p_nom_mat or p_mat)
                     p_norm_canon = SYNONYMES_MATIERES.get(p_nom, p_nom)
-                    
-                    if (p_norm_canon == canonical_key or p_nom == norm_key) and (libelle_classe_norm in texte_ligne or (niveau_cible and niveau_cible.lower() in texte_ligne)):
+
+                    if (p_norm_canon == canonical_key or p_nom == norm_key) and (
+                        libelle_classe_norm in texte_ligne or (niveau_cible and niveau_cible.lower() in texte_ligne)
+                    ):
                         prog_obj = p
                         break
-                
+
                 if prog_obj and prog_obj.volume_horaire and float(prog_obj.volume_horaire) > 0:
                     heures_prevues = float(prog_obj.volume_horaire)
                 elif canonical_key in BAREME_STANDARD:
@@ -274,13 +519,19 @@ def afficher_supervision_cahier():
             total_heures_prevues_globale += heures_prevues_periode
             total_heures_realisees_globale += heures_realisees
 
-            progression_pct = round((heures_realisees / heures_prevues_periode) * 100, 1) if heures_prevues_periode > 0 else 0.0
+            progression_pct = (
+                round((heures_realisees / heures_prevues_periode) * 100, 1)
+                if heures_prevues_periode > 0
+                else 0.0
+            )
             if progression_pct > 100.0:
                 progression_pct = 100.0
 
             if entrees_mat:
                 contenu_cours = getattr(entrees_mat[-1], "contenu", "") or ""
-                dernier_chapitre = contenu_cours[:60] + "..." if len(contenu_cours) > 60 else (contenu_cours or "N/D")
+                dernier_chapitre = (
+                    contenu_cours[:60] + "..." if len(contenu_cours) > 60 else (contenu_cours or "N/D")
+                )
             else:
                 dernier_chapitre = "Aucun cours enregistré"
 
@@ -295,18 +546,24 @@ def afficher_supervision_cahier():
             else:
                 appreciation = "🔴 En attente de première saisie"
 
-            data_suivi.append({
-                "Matière": mat_lib.title(),
-                "Enseignant(e)": enseignant_ref,
-                "Heures Prévues": f"{heures_prevues_periode:g} h",
-                "Heures Réalisées": f"{heures_realisees:g} h",
-                "Progression (%)": f"{progression_pct}%",
-                "Dernier Chapitre / Notions": dernier_chapitre,
-                "Appréciation Inspection": appreciation,
-            })
-        
-        taux_global_classe = (total_heures_realisees_globale / total_heures_prevues_globale * 100) if total_heures_prevues_globale > 0 else 0.0
-        
+            data_suivi.append(
+                {
+                    "Matière": mat_lib.title(),
+                    "Enseignant(e)": enseignant_ref,
+                    "Heures Prévues": f"{heures_prevues_periode:g} h",
+                    "Heures Réalisées": f"{heures_realisees:g} h",
+                    "Progression (%)": f"{progression_pct}%",
+                    "Dernier Chapitre / Notions": dernier_chapitre,
+                    "Appréciation Inspection": appreciation,
+                }
+            )
+
+        taux_global_classe = (
+            (total_heures_realisees_globale / total_heures_prevues_globale * 100)
+            if total_heures_prevues_globale > 0
+            else 0.0
+        )
+
         st.markdown("#### 📊 Synthèse Globale de la Classe")
         col_k1, col_k2, col_k3 = st.columns(3)
         col_k1.metric("Volume Prévu (Période)", f"{total_heures_prevues_globale:g} h")
@@ -336,9 +593,9 @@ def afficher_supervision_cahier():
         <head>
             <meta charset='utf-8'>
             <style>
-                @page {{ 
-                    size: A4 landscape; 
-                    margin: 5mm; 
+                @page {{
+                    size: A4 landscape;
+                    margin: 5mm;
                 }}
                 html, body {{
                     margin: 0;
@@ -347,23 +604,23 @@ def afficher_supervision_cahier():
                     font-family: Arial, sans-serif;
                     color: #000;
                 }}
-                body {{ 
+                body {{
                     box-sizing: border-box;
                 }}
-                table {{ 
-                    width: 100%; 
-                    border-collapse: collapse; 
-                    font-size: 0.75rem; 
-                    margin-top: 10px; 
+                table {{
+                    width: 100%;
+                    border-collapse: collapse;
+                    font-size: 0.75rem;
+                    margin-top: 10px;
                 }}
-                th, td {{ 
-                    border: 1px solid #000080; 
-                    padding: 4px 6px; 
+                th, td {{
+                    border: 1px solid {couleur_secondaire};
+                    padding: 4px 6px;
                 }}
-                th {{ 
-                    background-color: #800020; 
-                    color: #FFFFFF; 
-                    text-align: center; 
+                th {{
+                    background-color: {couleur_primaire};
+                    color: {texte_sur_primaire};
+                    text-align: center;
                 }}
                 @media print {{
                     button {{ display: none !important; }}
@@ -373,12 +630,12 @@ def afficher_supervision_cahier():
         </head>
         <body>
             <div style='text-align:center; margin-bottom:10px;'>
-                <button onclick='window.print()' style='background:#000080; color:white; padding:8px 20px; font-weight:bold; border:none; border-radius:6px; cursor:pointer;'>🖨️ Imprimer le Rapport Pédagogique (A4 Paysage)</button>
+                <button onclick='window.print()' style='background:{couleur_secondaire}; color:{texte_sur_secondaire}; padding:8px 20px; font-weight:bold; border:none; border-radius:6px; cursor:pointer;'>🖨️ Imprimer le Rapport Pédagogique (A4 Paysage)</button>
             </div>
-            <div style='width:277mm; margin:0 auto; background:#FFF; padding:8mm; border:1.5px solid #000080;'>
+            <div style='width:277mm; margin:0 auto; background:#FFF; padding:8mm; border:1.5px solid {couleur_secondaire};'>
                 <table>
                     <tr>
-                        <td style='border:none; font-weight:bold; font-size: 0.85rem;'>{school_name}<br>{school_adresse}</td>
+                        <td style='border:none; display:flex; align-items:center; gap:10px; font-weight:bold; font-size: 0.85rem;'>{logo_img_tag}<span>{school_name}<br>{school_adresse}</span></td>
                         <td style='border:none; text-align:right; font-size: 0.85rem;'><b>RAPPORT D'INSPECTION PÉDAGOGIQUE</b><br>Classe : <b>{classe_suivie}</b> | Période : <b>{periode_inspection}</b><br>Date d'édition : <b>{datetime.today().strftime('%d/%m/%Y')}</b></td>
                     </tr>
                 </table>
@@ -400,12 +657,11 @@ def afficher_supervision_cahier():
                         {lignes_html}
                     </tbody>
                     <tfoot>
-                        <tr style='background:#000080; color:#FFF; font-weight:bold;'>
+                        <tr style='background:{couleur_secondaire}; color:{texte_sur_secondaire}; font-weight:bold;'>
                             <td colspan='3' style='text-align:right;'>TOTAUX GLOBAUX / MOYENNE :</td>
                             <td style='text-align:center;'>{total_heures_prevues_globale:g} h</td>
                             <td style='text-align:center;'>{total_heures_realisees_globale:g} h</td>
                             <td style='text-align:center;' colspan='4'>Taux d'exécution moyen : {taux_global_classe:.1f} %</td>
-                            <td></td>
                         </tr>
                     </tfoot>
                 </table>
@@ -413,15 +669,19 @@ def afficher_supervision_cahier():
         </body>
         </html>
         """
-        
+
         components.html(html_content, height=480, scrolling=True)
 
         st.markdown("#### Détail par Discipline")
         df_suivi = pd.DataFrame(data_suivi)
-        st.dataframe(df_suivi, use_container_width=True, column_config={
-            "Enseignant(e)": st.column_config.TextColumn("Enseignant(e)", width="large"),
-            "Dernier Chapitre / Notions": st.column_config.TextColumn("Dernier Chapitre / Notions", width="large")
-        })
+        st.dataframe(
+            df_suivi,
+            use_container_width=True,
+            column_config={
+                "Enseignant(e)": st.column_config.TextColumn("Enseignant(e)", width="large"),
+                "Dernier Chapitre / Notions": st.column_config.TextColumn("Dernier Chapitre / Notions", width="large"),
+            },
+        )
 
     except Exception as e:
         st.error(f"Une erreur technique est survenue : {e}")
