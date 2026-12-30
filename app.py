@@ -781,6 +781,10 @@ def main():
             ]
             menu_key_val = "menu_principal_admin"
 
+        if "options_menu" not in locals() or not options_menu:
+            options_menu = ["Accueil"]
+        if "icons_menu" not in locals() or len(icons_menu) != len(options_menu):
+            icons_menu = ["house"] * len(options_menu)
         page_demandee = st.query_params.get("page", options_menu[0])
         default_idx = (
             options_menu.index(page_demandee)
