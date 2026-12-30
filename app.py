@@ -607,7 +607,7 @@ def main():
 
         _code_menu = str(st.session_state.get("school_code", "")).strip().upper()
         _id_menu = st.session_state.get("school_id")
-        _menu_unifie = (_code_menu in {"CODE_ECOLE_CLIENT"}) or (_id_menu in set() if _id_menu is not None else False)
+        _menu_unifie = (_code_menu in {"CSP L'ÉTOILE DU SUCCES"}) or (_id_menu in {2} if _id_menu is not None else False)
         if role_utilisateur == "censeur" and _menu_unifie:
             pass
         elif role_utilisateur == "censeur":
