@@ -53,7 +53,7 @@ def afficher_utilisateurs(vue_selectionnee="Utilisateurs connectés"):
                                 st.error("⚠️ Le mot de passe doit contenir au moins 6 caractères.")
                             else:
                                 existe = db.query(User).filter(
-                                    User.username == username.strip(),
+                                    func.lower(User.username) == func.lower(username.strip()),
                                     User.school_id == ecole_active_id
                                 ).first()
                                 if existe:

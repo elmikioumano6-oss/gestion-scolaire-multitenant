@@ -128,7 +128,7 @@ def afficher_cahier_texte():
             ecole_defaut = db.query(School).first()
             target_school_id = ecole_defaut.id if ecole_defaut else 1
 
-        user_obj = db.query(User).filter(User.username == username).first()
+        user_obj = db.query(User).filter(func.lower(User.username) == func.lower(username)).first()
         user_id_val = user_obj.id if user_obj else None
 
         enseignants_query = db.query(Enseignant).filter(Enseignant.school_id == target_school_id)

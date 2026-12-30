@@ -16,7 +16,7 @@ def afficher_profil():
 
     db = SessionLocal()
     try:
-        utilisateur = db.query(User).filter(User.username == username).first()
+        utilisateur = db.query(User).filter(func.lower(User.username) == func.lower(username)).first()
 
         if not utilisateur:
             st.error("Établissement ou profil utilisateur introuvable en base de données.")

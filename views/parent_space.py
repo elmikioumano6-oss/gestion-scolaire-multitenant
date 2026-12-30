@@ -71,7 +71,7 @@ def afficher_espace_parents():
         ecole_courante = db.query(School).filter(School.id == ecole_active_id).first()
         school_name = ecole_courante.nom if ecole_courante else st.session_state.get("school_name", "Établissement")
 
-        user_obj = db.query(User).filter(User.username == username).first()
+        user_obj = db.query(User).filter(func.lower(User.username) == func.lower(username)).first()
         user_id = user_obj.id if user_obj else None
 
         ROLES_STAFF_APERCU = ("directeur", "admin", "administrateur", "censeur", "proviseur", "surveillant")

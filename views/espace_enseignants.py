@@ -122,7 +122,7 @@ def _resoudre_enseignant_connecte(
     if not user_obj and username:
         user_obj = (
             db.query(User)
-            .filter(User.school_id == ecole_active_id, User.username == username)
+            .filter(User.school_id == ecole_active_id, func.lower(User.username) == func.lower(username))
             .first()
         )
 
