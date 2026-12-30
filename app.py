@@ -605,6 +605,11 @@ def main():
             icons_menu = ["clipboard-check", "eye"]
             menu_key_val = "menu_inspecteur"
 
+        _code_menu = str(st.session_state.get("school_code", "")).strip().upper()
+        _id_menu = st.session_state.get("school_id")
+        _menu_unifie = (_code_menu in {"CODE_ECOLE_CLIENT"}) or (_id_menu in set() if _id_menu is not None else False)
+        if role_utilisateur == "censeur" and _menu_unifie:
+            pass
         elif role_utilisateur == "censeur":
             st.markdown("#### 📐 Portail Censeur")
             st.info(f"Connecté : **{nom_utilisateur}**")
