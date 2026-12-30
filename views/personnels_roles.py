@@ -1,3 +1,4 @@
+from sqlalchemy import func
 from datetime import datetime
 from database.audit import log_action_erp
 from database.db_config import SessionLocal

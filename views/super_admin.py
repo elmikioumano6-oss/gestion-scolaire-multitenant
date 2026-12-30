@@ -1,3 +1,4 @@
+from sqlalchemy import func
 from datetime import datetime, timedelta
 import urllib.parse
 from database.audit import log_action_erp

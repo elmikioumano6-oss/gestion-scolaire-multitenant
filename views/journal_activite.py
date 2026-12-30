@@ -1,3 +1,4 @@
+from sqlalchemy import func
 from datetime import datetime, date, time, timedelta
 import io
 import sqlalchemy as sa

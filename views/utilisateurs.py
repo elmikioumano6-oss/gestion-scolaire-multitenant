@@ -1,3 +1,4 @@
+from sqlalchemy import func
 from core.permissions import can_delete_users, get_school_delegated_roles, has_admin_privileges, set_school_delegated_roles
 import streamlit as st
 import pandas as pd
