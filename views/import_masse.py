@@ -1,19 +1,275 @@
 from datetime import datetime
+from pathlib import Path
+import base64
+import hashlib
+import io
+import mimetypes
+import os
+import re
 import unicodedata
 import uuid
+
 import pandas as pd
-import streamlit as st
-from database.db_config import SessionLocal
-from pathlib import Path
 from PIL import Image
-from database.models import Eleve, Classe, Paiement, School
+import streamlit as st
+
 from database.audit import log_action_erp
+from database.db_config import SessionLocal
+from database.models import Classe, Eleve, Paiement, School
 from utils.excel_template import generer_modele_excel_eleves, slugify_school_name
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+CANDIDATS_DIRECTS_LOGOS: dict[int, list[str]] = {
+    1: ["Logo CSP-RAHMAT-FH.png"],
+    2: ["Logo L'ETOILE DU SUCCES.png"],
+    4: ["Logo CSP LE CHALLENGE.png"],
+    15: ["logo_ACADEMIE-ROYALE.png"],
+}
+
+CHARTES_ECOLES: dict[int, dict[str, str]] = {
+    2: {"primaire": "1B365D", "secondaire": "7A1C24"},
+}
 
 
 def _norm_col(name: str) -> str:
     txt = unicodedata.normalize("NFKD", str(name or "")).encode("ascii", "ignore").decode("ascii")
     return txt.strip().lower().replace(" ", "_").replace("-", "_")
+
+
+def _normaliser_texte(texte: str | None) -> str:
+    if not texte:
+        return ""
+    nfkd = unicodedata.normalize("NFKD", str(texte))
+    sans_accent = "".join(c for c in nfkd if not unicodedata.combining(c))
+    return " ".join(sans_accent.lower().replace("-", " ").replace("_", " ").split())
+
+
+def _couleur_hex_valide(valeur: str | None, defaut: str = "#800020") -> str:
+    if not valeur:
+        return defaut
+    s = str(valeur).strip()
+    if re.fullmatch(r"#?[0-9a-fA-F]{6}", s):
+        s = s.lstrip("#").upper()
+        return f"#{s}"
+    if re.fullmatch(r"#?[0-9a-fA-F]{3}", s):
+        s = s.lstrip("#")
+        return "#" + "".join(c * 2 for c in s).upper()
+    return defaut
+
+
+def _hex_sans_diese(hex_color: str | None, defaut: str = "1B365D") -> str:
+    valide = _couleur_hex_valide(hex_color, f"#{defaut}")
+    return valide.lstrip("#")
+
+
+def _get_image_base64(path: str | Path) -> str:
+    p = Path(path)
+    if p.exists() and p.is_file():
+        return base64.b64encode(p.read_bytes()).decode("ascii")
+    return ""
+
+
+def _resoudre_logo_ecole_b64(
+    ecole: School | None,
+    school_id: int | None,
+    nom_ecole: str = "",
+    code_ecole: str = "",
+) -> tuple[str, str]:
+    """Retourne (mime, base64) du logo propre à school_id sans fuite inter-écoles."""
+    if ecole:
+        for attr in ("logo_base64", "logo_data_uri"):
+            val = getattr(ecole, attr, None)
+            if val and str(val).strip():
+                s = str(val).strip()
+                if s.startswith("data:"):
+                    entete, _, donnees = s.partition(",")
+                    mime = entete.split(";")[0].replace("data:", "") or "image/png"
+                    return mime, donnees
+                return "image/png", s
+
+        for attr in ("logo_url", "logo_path", "logo"):
+            val = getattr(ecole, attr, None)
+            if val and str(val).strip():
+                s = str(val).strip()
+                if s.startswith("data:"):
+                    entete, _, donnees = s.partition(",")
+                    mime = entete.split(";")[0].replace("data:", "") or "image/png"
+                    return mime, donnees
+                candidat_db = Path(s)
+                if not candidat_db.is_absolute():
+                    candidat_db = PROJECT_ROOT / candidat_db
+                if candidat_db.exists() and candidat_db.name.lower() != "logo_actif_ecole.png":
+                    mime = mimetypes.guess_type(str(candidat_db))[0] or "image/png"
+                    b64 = _get_image_base64(candidat_db)
+                    if b64:
+                        return mime, b64
+
+    candidats: list[Path] = []
+    if school_id in CANDIDATS_DIRECTS_LOGOS:
+        for nom in CANDIDATS_DIRECTS_LOGOS[school_id]:
+            candidats.extend([
+                PROJECT_ROOT / nom,
+                PROJECT_ROOT / "logos" / nom,
+                PROJECT_ROOT / "assets" / nom,
+            ])
+
+    slug = slugify_school_name(nom_ecole, school_id or 0)
+    for ext in (".png", ".jpg", ".jpeg", ".webp"):
+        if school_id is not None:
+            candidats.extend([
+                PROJECT_ROOT / f"logo_{school_id}{ext}",
+                PROJECT_ROOT / "logos" / f"logo_{school_id}{ext}",
+                PROJECT_ROOT / "assets" / f"logo_{school_id}{ext}",
+            ])
+        candidats.extend([
+            PROJECT_ROOT / f"logo_{slug}{ext}",
+            PROJECT_ROOT / "logos" / f"{slug}{ext}",
+            PROJECT_ROOT / "assets" / f"logo_{slug}{ext}",
+            PROJECT_ROOT / f"logo{ext}",
+        ])
+
+    tokens = [
+        re.sub(r"[^a-z0-9]", "", _normaliser_texte(v))
+        for v in (code_ecole, nom_ecole)
+        if v
+    ]
+    tokens = [t for t in tokens if len(t) > 2]
+
+    dossiers_scan = [PROJECT_ROOT, PROJECT_ROOT / "logos", PROJECT_ROOT / "assets"]
+    for dossier in dossiers_scan:
+        if not dossier.exists() or not dossier.is_dir():
+            continue
+        for fichier in sorted(dossier.iterdir()):
+            if not fichier.is_file():
+                continue
+            bas = fichier.name.lower()
+            if bas == "logo_actif_ecole.png":
+                continue
+            if not bas.endswith((".png", ".jpg", ".jpeg", ".webp")):
+                continue
+            norm_f = re.sub(r"[^a-z0-9]", "", _normaliser_texte(fichier.name))
+            if school_id != 1 and "rahmat" in norm_f:
+                continue
+            if any(t in norm_f for t in tokens):
+                candidats.append(fichier)
+
+    for chemin in candidats:
+        if chemin.exists() and chemin.is_file():
+            mime = mimetypes.guess_type(str(chemin))[0] or "image/png"
+            b64 = _get_image_base64(chemin)
+            if b64:
+                return mime, b64
+
+    return "image/png", ""
+
+
+def _extraire_palette_depuis_b64(
+    logo_b64: str,
+    defaut_primaire: str = "#800020",
+    defaut_secondaire: str = "#000080",
+) -> tuple[str, str]:
+    """Extrait (primaire, secondaire) depuis un logo encodé en base64."""
+    if not logo_b64:
+        return defaut_primaire, defaut_secondaire
+
+    try:
+        raw = base64.b64decode(logo_b64, validate=False)
+        img = Image.open(io.BytesIO(raw)).convert("RGBA")
+        img.thumbnail((96, 96))
+
+        compteur: dict[tuple[int, int, int], float] = {}
+        for r, g, b, a in img.getdata():  # type: ignore[misc]
+            if a < 128:
+                continue
+            if max(r, g, b) > 240 and min(r, g, b) > 220:
+                continue
+            if max(r, g, b) < 28:
+                continue
+            qr, qg, qb = (r // 24) * 24, (g // 24) * 24, (b // 24) * 24
+            saturation = (max(r, g, b) - min(r, g, b)) / max(1, max(r, g, b))
+            cle = (qr, qg, qb)
+            compteur[cle] = compteur.get(cle, 0.0) + (1.0 + 2.5 * saturation)
+
+        if not compteur:
+            return defaut_primaire, defaut_secondaire
+
+        palette = sorted(compteur.items(), key=lambda kv: kv[1], reverse=True)
+        primaire = "#{:02X}{:02X}{:02X}".format(*palette[0][0])
+
+        secondaire = defaut_secondaire
+        for (r, g, b), _ in palette[1:]:
+            dist = (
+                abs(r - palette[0][0][0])
+                + abs(g - palette[0][0][1])
+                + abs(b - palette[0][0][2])
+            )
+            if dist >= 75:
+                secondaire = f"#{r:02X}{g:02X}{b:02X}"
+                break
+
+        return (
+            _couleur_hex_valide(primaire, defaut_primaire),
+            _couleur_hex_valide(secondaire, defaut_secondaire),
+        )
+    except Exception:
+        return defaut_primaire, defaut_secondaire
+
+
+def _recuperer_charte_ecole(school_id: int, school_name: str | None) -> dict[str, str | None]:
+    nom_ecole = school_name
+    code_ecole = ""
+    devise = st.session_state.get("devise_ecole") or st.session_state.get("school_motto")
+    ecole = None
+
+    db = SessionLocal()
+    try:
+        ecole = db.query(School).filter(School.id == school_id).first()
+        if ecole:
+            nom_ecole = nom_ecole or ecole.nom
+            code_ecole = getattr(ecole, "code", "") or ""
+            if not devise and getattr(ecole, "devise", None):
+                devise_raw = str(ecole.devise)
+                if "Ã" not in devise_raw and "\ufffd" not in devise_raw:
+                    devise = devise_raw
+
+        _, logo_b64 = _resoudre_logo_ecole_b64(ecole, school_id, nom_ecole or "", code_ecole)
+    finally:
+        db.close()
+
+    charte_fixe = CHARTES_ECOLES.get(school_id, {})
+    defaut_p = _couleur_hex_valide(charte_fixe.get("primaire"), "#1B365D")
+    defaut_s = _couleur_hex_valide(charte_fixe.get("secondaire"), "#7A1C24")
+
+    cache_palette = st.session_state.setdefault("_palette_logos_ecole", {})
+    sig_logo = hashlib.md5(logo_b64.encode("utf-8")).hexdigest()[:12] if logo_b64 else "none"
+    cache_key = f"{school_id}:{sig_logo}"
+    if cache_key not in cache_palette:
+        cache_palette[cache_key] = _extraire_palette_depuis_b64(logo_b64, defaut_p, defaut_s)
+    auto_primaire, auto_secondaire = cache_palette[cache_key]
+
+    primaire_session = (
+        st.session_state.get("couleur_primaire")
+        or st.session_state.get("school_primary_color")
+        or (getattr(ecole, "couleur_primaire", None) if ecole else None)
+        or (getattr(ecole, "primary_color", None) if ecole else None)
+    )
+    secondaire_session = (
+        st.session_state.get("couleur_secondaire")
+        or st.session_state.get("school_secondary_color")
+        or (getattr(ecole, "couleur_secondaire", None) if ecole else None)
+        or (getattr(ecole, "secondary_color", None) if ecole else None)
+    )
+
+    primaire = _hex_sans_diese(primaire_session or auto_primaire, defaut_p.lstrip("#"))
+    secondaire = _hex_sans_diese(secondaire_session or auto_secondaire, defaut_s.lstrip("#"))
+
+    return {
+        "nom": nom_ecole,
+        "devise": devise,
+        "primaire": primaire,
+        "secondaire": secondaire,
+    }
 
 
 def _parse_montant(val) -> float:
@@ -75,105 +331,7 @@ def _ajouter_paiement_initial(
     return True
 
 
-
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-CHARTES_ECOLES: dict[int, dict[str, str]] = {}
-
-
-def _rgb_to_hex(rgb: tuple[int, int, int]) -> str:
-    return f"{rgb[0]:02X}{rgb[1]:02X}{rgb[2]:02X}"
-
-
-def _distance_couleur(c1: tuple[int, int, int], c2: tuple[int, int, int]) -> float:
-    return sum((a - b) ** 2 for a, b in zip(c1, c2)) ** 0.5
-
-
-def _trouver_logo_ecole(logo_db: str | None, school_name: str | None, school_id: int) -> Path | None:
-    slug = slugify_school_name(school_name, school_id)
-    candidats: list[Path] = []
-    if logo_db:
-        p_db = Path(str(logo_db).strip())
-        candidats.extend([
-            p_db if p_db.is_absolute() else PROJECT_ROOT / p_db,
-            PROJECT_ROOT / "logos" / p_db.name,
-            PROJECT_ROOT / "assets" / p_db.name,
-            PROJECT_ROOT / p_db.name,
-        ])
-    for ext in ("png", "jpg", "jpeg", "webp"):
-        candidats.extend([
-            PROJECT_ROOT / f"logo_{slug}.{ext}",
-            PROJECT_ROOT / "logos" / f"{slug}.{ext}",
-            PROJECT_ROOT / "assets" / f"logo_{slug}.{ext}",
-            PROJECT_ROOT / f"logo.{ext}",
-        ])
-    return next((c for c in candidats if c.exists() and c.is_file()), None)
-
-
-@st.cache_data(show_spinner=False)
-def _extraire_couleurs_logo_cache(logo_path_str: str, mtime: float) -> tuple[str | None, str | None]:
-    _ = mtime
-    logo_path = Path(logo_path_str)
-    if not logo_path.exists() or not logo_path.is_file():
-        return None, None
-    try:
-        with Image.open(logo_path) as img:
-            rgba = img.convert("RGBA").resize((128, 128))
-            candidats = [
-                (r, g, b)
-                for r, g, b, a in rgba.getdata()
-                if a >= 128 and not (max(r, g, b) < 35 or (min(r, g, b) > 225 and max(r, g, b) - min(r, g, b) < 20))
-            ]
-            if not candidats:
-                return None, None
-            palette_img = Image.new("RGB", (len(candidats), 1))
-            palette_img.putdata(candidats)
-            quant = palette_img.quantize(colors=6, method=Image.Quantize.MEDIANCUT).convert("RGB")
-            counts: dict[tuple[int, int, int], int] = {}
-            for px in quant.getdata():
-                counts[px] = counts.get(px, 0) + 1
-            ranked = sorted(counts.items(), key=lambda kv: kv[1], reverse=True)
-            primaire_rgb = ranked[0][0]
-            secondaire_rgb = next((px for px, _ in ranked[1:] if _distance_couleur(primaire_rgb, px) >= 75), None)
-            return _rgb_to_hex(primaire_rgb), (_rgb_to_hex(secondaire_rgb) if secondaire_rgb else None)
-    except Exception:
-        return None, None
-
-
-def _recuperer_charte_ecole(school_id: int, school_name: str | None) -> dict[str, str | None]:
-    primaire = st.session_state.get("couleur_primaire") or st.session_state.get("school_primary_color")
-    secondaire = st.session_state.get("couleur_secondaire") or st.session_state.get("school_secondary_color")
-    devise = st.session_state.get("devise_ecole") or st.session_state.get("school_motto")
-    nom_ecole = school_name
-    logo_db = None
-    db = SessionLocal()
-    try:
-        ecole = db.query(School).filter(School.id == school_id).first()
-        if ecole:
-            nom_ecole = nom_ecole or ecole.nom
-            logo_db = getattr(ecole, "logo", None)
-            if not devise and getattr(ecole, "devise", None):
-                devise_raw = str(ecole.devise)
-                if "Ã" not in devise_raw and "\ufffd" not in devise_raw:
-                    devise = devise_raw
-    finally:
-        db.close()
-    if not primaire or not secondaire:
-        logo_path = _trouver_logo_ecole(logo_db, nom_ecole, school_id)
-        if logo_path is not None:
-            lp, ls = _extraire_couleurs_logo_cache(str(logo_path.resolve()), logo_path.stat().st_mtime)
-            primaire = primaire or lp
-            secondaire = secondaire or ls
-    charte_fixe = CHARTES_ECOLES.get(school_id, {})
-    return {
-        "nom": nom_ecole,
-        "devise": devise,
-        "primaire": primaire or charte_fixe.get("primaire"),
-        "secondaire": secondaire or charte_fixe.get("secondaire"),
-    }
-
-
 def afficher_import_masse():
-    # --- Injection CSS ---
     st.markdown("""
         <style>
         .import-card {
@@ -245,7 +403,6 @@ def afficher_import_masse():
     if fichier:
         try:
             df = _lire_dataframe_import(fichier)
-
             st.success(f"✅ Fichier lu avec succès : **{len(df)} lignes** détectées.")
 
             with st.expander("👁️ Aperçu des premières lignes du fichier"):
@@ -280,16 +437,14 @@ def afficher_import_masse():
 
                         nom_classe = str(row_map.get("classe", "")).lower().strip()
 
-                        # ANTI-DOUBLON strict par établissement
                         existe = db.query(Eleve).filter(
                             Eleve.school_id == school_id,
-                            Eleve.matricule == matricule
+                            Eleve.matricule == matricule,
                         ).first()
                         if existe:
                             doublons += 1
                             continue
 
-                        # MAPPING DE CLASSE
                         classe_id = classes_existantes.get(nom_classe)
                         if not classe_id:
                             erreurs_classe += 1
@@ -306,7 +461,9 @@ def afficher_import_masse():
                         type_reduc_raw = row_map.get("type_reduction")
                         type_reduc_val = (
                             str(type_reduc_raw).strip()
-                            if type_reduc_raw is not None and not pd.isna(type_reduc_raw) and str(type_reduc_raw).strip().lower() != "nan"
+                            if type_reduc_raw is not None
+                            and not pd.isna(type_reduc_raw)
+                            and str(type_reduc_raw).strip().lower() != "nan"
                             else None
                         )
 
@@ -323,13 +480,15 @@ def afficher_import_masse():
                             type_reduction=type_reduc_val if reduction_val > 0 else None,
                         )
                         db.add(nouvel_eleve)
-                        db.flush()  # Récupère nouvel_eleve.id avant commit
+                        db.flush()
                         ajouts += 1
 
                         mode_raw = row_map.get("mode_reglement") or row_map.get("mode")
                         mode_reglement = (
                             str(mode_raw).strip()
-                            if mode_raw is not None and not pd.isna(mode_raw) and str(mode_raw).strip().lower() != "nan"
+                            if mode_raw is not None
+                            and not pd.isna(mode_raw)
+                            and str(mode_raw).strip().lower() != "nan"
                             else "Espèces"
                         )
 
