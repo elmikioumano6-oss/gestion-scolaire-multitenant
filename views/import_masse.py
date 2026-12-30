@@ -4,7 +4,9 @@ import uuid
 import pandas as pd
 import streamlit as st
 from database.db_config import SessionLocal
-from database.models import Eleve, Classe, Paiement
+from pathlib import Path
+from PIL import Image
+from database.models import Eleve, Classe, Paiement, School
 from database.audit import log_action_erp
 from utils.excel_template import generer_modele_excel_eleves, slugify_school_name
 
@@ -73,6 +75,103 @@ def _ajouter_paiement_initial(
     return True
 
 
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+CHARTES_ECOLES: dict[int, dict[str, str]] = {}
+
+
+def _rgb_to_hex(rgb: tuple[int, int, int]) -> str:
+    return f"{rgb[0]:02X}{rgb[1]:02X}{rgb[2]:02X}"
+
+
+def _distance_couleur(c1: tuple[int, int, int], c2: tuple[int, int, int]) -> float:
+    return sum((a - b) ** 2 for a, b in zip(c1, c2)) ** 0.5
+
+
+def _trouver_logo_ecole(logo_db: str | None, school_name: str | None, school_id: int) -> Path | None:
+    slug = slugify_school_name(school_name, school_id)
+    candidats: list[Path] = []
+    if logo_db:
+        p_db = Path(str(logo_db).strip())
+        candidats.extend([
+            p_db if p_db.is_absolute() else PROJECT_ROOT / p_db,
+            PROJECT_ROOT / "logos" / p_db.name,
+            PROJECT_ROOT / "assets" / p_db.name,
+            PROJECT_ROOT / p_db.name,
+        ])
+    for ext in ("png", "jpg", "jpeg", "webp"):
+        candidats.extend([
+            PROJECT_ROOT / f"logo_{slug}.{ext}",
+            PROJECT_ROOT / "logos" / f"{slug}.{ext}",
+            PROJECT_ROOT / "assets" / f"logo_{slug}.{ext}",
+            PROJECT_ROOT / f"logo.{ext}",
+        ])
+    return next((c for c in candidats if c.exists() and c.is_file()), None)
+
+
+@st.cache_data(show_spinner=False)
+def _extraire_couleurs_logo_cache(logo_path_str: str, mtime: float) -> tuple[str | None, str | None]:
+    _ = mtime
+    logo_path = Path(logo_path_str)
+    if not logo_path.exists() or not logo_path.is_file():
+        return None, None
+    try:
+        with Image.open(logo_path) as img:
+            rgba = img.convert("RGBA").resize((128, 128))
+            candidats = [
+                (r, g, b)
+                for r, g, b, a in rgba.getdata()
+                if a >= 128 and not (max(r, g, b) < 35 or (min(r, g, b) > 225 and max(r, g, b) - min(r, g, b) < 20))
+            ]
+            if not candidats:
+                return None, None
+            palette_img = Image.new("RGB", (len(candidats), 1))
+            palette_img.putdata(candidats)
+            quant = palette_img.quantize(colors=6, method=Image.Quantize.MEDIANCUT).convert("RGB")
+            counts: dict[tuple[int, int, int], int] = {}
+            for px in quant.getdata():
+                counts[px] = counts.get(px, 0) + 1
+            ranked = sorted(counts.items(), key=lambda kv: kv[1], reverse=True)
+            primaire_rgb = ranked[0][0]
+            secondaire_rgb = next((px for px, _ in ranked[1:] if _distance_couleur(primaire_rgb, px) >= 75), None)
+            return _rgb_to_hex(primaire_rgb), (_rgb_to_hex(secondaire_rgb) if secondaire_rgb else None)
+    except Exception:
+        return None, None
+
+
+def _recuperer_charte_ecole(school_id: int, school_name: str | None) -> dict[str, str | None]:
+    primaire = st.session_state.get("couleur_primaire") or st.session_state.get("school_primary_color")
+    secondaire = st.session_state.get("couleur_secondaire") or st.session_state.get("school_secondary_color")
+    devise = st.session_state.get("devise_ecole") or st.session_state.get("school_motto")
+    nom_ecole = school_name
+    logo_db = None
+    db = SessionLocal()
+    try:
+        ecole = db.query(School).filter(School.id == school_id).first()
+        if ecole:
+            nom_ecole = nom_ecole or ecole.nom
+            logo_db = getattr(ecole, "logo", None)
+            if not devise and getattr(ecole, "devise", None):
+                devise_raw = str(ecole.devise)
+                if "Ã" not in devise_raw and "\ufffd" not in devise_raw:
+                    devise = devise_raw
+    finally:
+        db.close()
+    if not primaire or not secondaire:
+        logo_path = _trouver_logo_ecole(logo_db, nom_ecole, school_id)
+        if logo_path is not None:
+            lp, ls = _extraire_couleurs_logo_cache(str(logo_path.resolve()), logo_path.stat().st_mtime)
+            primaire = primaire or lp
+            secondaire = secondaire or ls
+    charte_fixe = CHARTES_ECOLES.get(school_id, {})
+    return {
+        "nom": nom_ecole,
+        "devise": devise,
+        "primaire": primaire or charte_fixe.get("primaire"),
+        "secondaire": secondaire or charte_fixe.get("secondaire"),
+    }
+
+
 def afficher_import_masse():
     # --- Injection CSS ---
     st.markdown("""
@@ -122,12 +221,16 @@ def afficher_import_masse():
         "`Montant_Inscription` | `Tranche_1` | `Mode_Reglement` | `Montant_Reduction` | `Type_Reduction`"
     )
 
+    charte = _recuperer_charte_ecole(int(school_id), school_name)
     excel_bytes = generer_modele_excel_eleves(
-        school_name=school_name,
+        school_name=charte["nom"],
         school_id=school_id,
         annee_scolaire=annee_scolaire,
+        couleur_primaire=charte["primaire"],
+        couleur_secondaire=charte["secondaire"],
+        devise=charte["devise"],
     )
-    file_slug = slugify_school_name(school_name, school_id)
+    file_slug = slugify_school_name(charte["nom"], school_id)
 
     st.download_button(
         label="⬇️ Télécharger le modèle Excel structuré (.xlsx)",
