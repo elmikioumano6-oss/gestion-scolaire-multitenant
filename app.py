@@ -41,14 +41,15 @@ def get_db_session():
 
 
 @st.cache_data(ttl=600)
-def get_libelle_annee_courante():
+def get_libelle_annee_courante(
+    school_id: int | None = None, is_super_admin: bool = False
+) -> str:
     with get_db_session() as db_sidebar:
         try:
-            annee_courante = (
-                db_sidebar.query(AnneeScolaire)
-                .filter(AnneeScolaire.active == True)
-                .first()
-            )
+            q = db_sidebar.query(AnneeScolaire).filter(AnneeScolaire.active == True)
+            if school_id is not None and not is_super_admin:
+                q = q.filter(AnneeScolaire.school_id == school_id)
+            annee_courante = q.first()
             return annee_courante.libelle if annee_courante else "2026-2027"
         except Exception as e:
             logger.error(f"Erreur DB (Année courante) : {e}")
@@ -607,7 +608,9 @@ def main():
 
         _code_menu = str(st.session_state.get("school_code", "")).strip().upper()
         _id_menu = st.session_state.get("school_id")
-        _menu_unifie = (_code_menu in {"CSP L'ÉTOILE DU SUCCES"}) or (_id_menu in {2} if _id_menu is not None else False)
+        _menu_unifie = (_code_menu in {"CSP L'ÉTOILE DU SUCCES"}) or (
+            _id_menu in {2} if _id_menu is not None else False
+        )
         if role_utilisateur == "censeur" and _menu_unifie:
             st.markdown("#### Portail Censeur")
             st.info(f"Connecté : **{nom_utilisateur}**")
@@ -628,7 +631,23 @@ def main():
                 "Espace Enseignants",
                 "Enseignants",
             ]
-            icons_menu = ['house', 'speedometer2', 'book', 'calendar3', 'calendar-event', 'journal-text', 'eye', 'check2-square', 'pencil-square', 'table', 'people', 'file-earmark-text', 'exclamation-triangle', 'person-video3', 'person-badge']
+            icons_menu = [
+                "house",
+                "speedometer2",
+                "book",
+                "calendar3",
+                "calendar-event",
+                "journal-text",
+                "eye",
+                "check2-square",
+                "pencil-square",
+                "table",
+                "people",
+                "file-earmark-text",
+                "exclamation-triangle",
+                "person-video3",
+                "person-badge",
+            ]
             menu_key_val = "menu_censeur_etoile"
         elif role_utilisateur == "censeur":
             st.markdown("#### 📐 Portail Censeur")
@@ -846,7 +865,10 @@ def main():
         st.query_params["page"] = menu_option
 
         st.markdown("---")
-        libelle_annee = get_libelle_annee_courante()
+        libelle_annee = get_libelle_annee_courante(
+            st.session_state.get("school_id"),
+            bool(st.session_state.get("is_super_admin", False)),
+        )
         st.markdown(
             f"<div style='text-align: center; color: #C5A059; font-size:"
             f" 0.75rem;'>Année Scolaire : <b>{libelle_annee}</b><br>Niamey,"
@@ -895,7 +917,7 @@ def main():
             "afficher_emploi_du_temps",
         ),
         "Planification des évaluations": (
-            "views.planification",
+            "views.planification_evaluations",
             "afficher_planification_evaluations",
         ),
         "Cahier de Texte": ("views.cahier_texte", "afficher_cahier_texte"),
@@ -909,10 +931,7 @@ def main():
             "views.consultation_notes",
             "afficher_consultation_notes",
         ),
-        "Espace Inspection": (
-            "views.espace_inspection",
-            "afficher_espace_inspection",
-        ),
+        "Espace Inspection": ("views.inspection", "afficher_inspection"),
         "Conseil de classe": ("views.conseil_classe", "afficher_conseil_classe"),
         "Bulletins": ("views.bulletins", "afficher_bulletins"),
         "Alerte Performance": (
@@ -924,25 +943,25 @@ def main():
             "afficher_espace_enseignants",
         ),
         "Enseignants": ("views.enseignants", "afficher_enseignants"),
-        "Personnels et rôles": ("views.personnels_roles", "afficher_personnels"),
+        "Personnels et rôles": (
+            "views.personnels_roles",
+            "afficher_personnels_roles",
+        ),
         "Gestion Comptes": (
             "views.gestion_utilisateurs",
             "afficher_gestion_utilisateurs",
         ),
         "Import Programmes PDF": (
-            "views.upload_programmes",
-            "afficher_upload_programmes",
+            "views.import_programmes",
+            "afficher_import_programmes",
         ),
-        "Encaissement": ("views.scolarite", "afficher_encaissement"),
+        "Encaissement": ("views.encaissement", "afficher_encaissement"),
         "Stats Encaissements": (
             "views.stats_encaissements",
             "afficher_stats_encaissements",
         ),
-        "Tableau Finances": (
-            "views.tableau_finances",
-            "afficher_tableau_finances",
-        ),
-        "Soldes & Impayés": ("views.soldes_impayes", "afficher_soldes_impayes"),
+        "Tableau Finances": ("views.finances", "afficher_finances"),
+        "Soldes & Impayés": ("views.impayes", "afficher_impayes"),
         "Dépenses": ("views.depenses", "afficher_depenses"),
         "Fiches de Paie": ("views.paie", "afficher_paie"),
         "Rapports": ("views.rapports", "afficher_rapports"),
@@ -951,57 +970,42 @@ def main():
             "views.journal_activite",
             "afficher_journal_activite",
         ),
-        "Messages": ("views.messages", "afficher_messages"),
+        "Messages": ("views.communication", "afficher_communication"),
         "Communication Groupée": (
-            "views.communication",
-            "afficher_communication",
+            "views.communication_groupee",
+            "afficher_communication_groupee",
         ),
-        "Notifications": ("views.centre_notifications", "afficher_centre_notifications"),
+        "Notifications": (
+            "views.centre_notifications",
+            "afficher_centre_notifications",
+        ),
         "Espace Parent": ("views.espace_parent", "afficher_espace_parent"),
         "Backup": ("views.backup", "backup"),
     }
 
-    niveau_actif = st.session_state.get("cycle_actif", "Collège")
-    t0 = time.time()
+    route_info = ROUTES.get(menu_option)
+    if not route_info:
+        st.warning(f"Vue non configurée pour : {menu_option}")
+        return
 
-    if menu_option in ROUTES:
-        module_path, nom_fonction = ROUTES[menu_option]
-        try:
-            importlib.invalidate_caches()
-            module = importlib.import_module(module_path)
-            if module_path == "views.emploi_du_temps" and not hasattr(
-                module, nom_fonction
-            ):
-                module = importlib.reload(module)
-            fonction = _resoudre_fonction_vue(module, nom_fonction)
-            sig = inspect.signature(fonction)
-
-            if (
-                "niveau_actif" in sig.parameters
-                and role_utilisateur
-                not in ["inspecteur", "enseignant", "parent"]
-                and not is_super_admin
-            ):
-                fonction(niveau_actif=niveau_actif)
-            else:
-                fonction()
-        except (ImportError, AttributeError) as e:
-            st.error(
-                f"Le module pour la vue **{menu_option}** est en cours de"
-                f" développement ou n'a pas été trouvé. ({e})"
+    nom_module, nom_fonction = route_info
+    try:
+        module = importlib.import_module(nom_module)
+        fonction_vue = _resoudre_fonction_vue(module, nom_fonction)
+        sig = inspect.signature(fonction_vue)
+        kwargs = {}
+        if "school_id" in sig.parameters:
+            kwargs["school_id"] = st.session_state.get("school_id")
+        if "is_super_admin" in sig.parameters:
+            kwargs["is_super_admin"] = bool(
+                st.session_state.get("is_super_admin", False)
             )
-            logger.error(f"Erreur de routage pour {menu_option}: {e}")
-        except Exception as e:
-            st.error(f"Erreur lors de l'exécution de **{menu_option}** : {e}")
-            st.exception(e)
-            logger.exception(f"Erreur runtime pour {menu_option}: {e}")
-    else:
-        st.warning(f"Route non trouvée pour le menu : {menu_option!r}")
+        fonction_vue(**kwargs)
+    except Exception as e:
+        logger.error(f"Erreur chargement vue '{menu_option}' ({nom_module}): {e}")
+        st.error(f"Erreur lors du chargement de la page '{menu_option}'.")
 
-    logger.info(
-        f"Page '{menu_option}' chargée en {time.time() - t0:.2f} s. (Temps"
-        f" total: {time.time() - start_total:.2f} s)"
-    )
+    logger.info(f"Rendu total '{menu_option}' en {time.time() - start_total:.2f} s")
 
 
 if __name__ == "__main__":
