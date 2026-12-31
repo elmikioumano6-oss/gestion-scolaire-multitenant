@@ -961,7 +961,7 @@ def main():
             "afficher_stats_encaissements",
         ),
         "Tableau Finances": ("views.tableau_finances", "afficher_tableau_finances"),
-        "Soldes & Impayés": ("views.impayes", "afficher_impayes"),
+        "Soldes & Impayés": ("views.soldes_impayes", "afficher_soldes_impayes"),
         "Dépenses": ("views.depenses", "afficher_depenses"),
         "Fiches de Paie": ("views.paie", "afficher_paie"),
         "Rapports": ("views.rapports", "afficher_rapports"),
