@@ -589,6 +589,25 @@ def afficher_etat_paie_administration(mois, date_paie):
         db.close()
 
 
+def _filtrer_matieres_cycle(items, cycle_nom):
+    if not items:
+        return []
+    marqueurs_lycee = ('tle', 'terminale', '1ere', '1ère', 'premiere', 'première', '2nde', 'seconde')
+    marqueurs_college = ('6eme', '6ème', '5eme', '5ème', '4eme', '4ème', '3eme', '3ème')
+    raw = items if isinstance(items, (list, tuple, set)) else str(items).replace(',', '|').split('|')
+    out = []
+    for part in raw:
+        txt = str(part).strip()
+        if not txt:
+            continue
+        low = txt.lower()
+        if cycle_nom == 'Collège' and any(m in low for m in marqueurs_lycee):
+            continue
+        if cycle_nom == 'Lycée' and any(m in low for m in marqueurs_college):
+            continue
+        out.append(txt)
+    return out
+
 def afficher_etat_paie_vacataires(mois, date_paie, cycle_filtre="Tous les cycles"):
     school_id = st.session_state.get("school_id")
     db = SessionLocal()
@@ -864,25 +883,26 @@ def afficher_etat_paie_vacataires(mois, date_paie, cycle_filtre="Tous les cycles
                     )
                     if mat_attr:
                         mats_cycle = [m.strip() for m in str(mat_attr).split(",")]
-                matiere_str = ", ".join(mats_cycle) if mats_cycle else "Matière non spécifiée"
-                taux_horaire = 2000.0 if cycle_nom == "Lycée" else 1500.0
-                brut = heures * taux_horaire
+                mats_filtres = _filtrer_matieres_cycle(mats_cycle, cycle_nom)
+            matiere_str = ", ".join(mats_filtres) if mats_filtres else f"Aucune matière ({cycle_nom})"
+        taux_horaire = 2000.0 if cycle_nom == "Lycée" else 1500.0
+        brut = heures * taux_horaire
 
-                appliquer_acompte = False
-                if acompte_total > 0 and ens_id not in enseignants_acompte_appliques:
-                    appliquer_acompte = True
-                    enseignants_acompte_appliques.add(ens_id)
+        appliquer_acompte = False
+        if acompte_total > 0 and ens_id not in enseignants_acompte_appliques:
+            appliquer_acompte = True
+            enseignants_acompte_appliques.add(ens_id)
 
-                appliquer_retenue = False
-                if retenue > 0 and ens_id not in enseignants_retenue_appliques:
-                    appliquer_retenue = True
-                    enseignants_retenue_appliques.add(ens_id)
+        appliquer_retenue = False
+        if retenue > 0 and ens_id not in enseignants_retenue_appliques:
+            appliquer_retenue = True
+            enseignants_retenue_appliques.add(ens_id)
 
-                acompte_ligne = acompte_total if appliquer_acompte else 0.0
-                retenue_ligne = retenue if appliquer_retenue else 0.0
-                net_a_payer = max(0.0, brut - retenue_ligne - acompte_ligne)
+        acompte_ligne = acompte_total if appliquer_acompte else 0.0
+        retenue_ligne = retenue if appliquer_retenue else 0.0
+        net_a_payer = max(0.0, brut - retenue_ligne - acompte_ligne)
 
-                lignes_paie_data.append(
+        lignes_paie_data.append(
                     {
                         "cycle_ligne": cycle_nom,
                         "nom": f"{nom_ens} ({cycle_nom})",
