@@ -609,7 +609,27 @@ def main():
         _id_menu = st.session_state.get("school_id")
         _menu_unifie = (_code_menu in {"CSP L'ÉTOILE DU SUCCES"}) or (_id_menu in {2} if _id_menu is not None else False)
         if role_utilisateur == "censeur" and _menu_unifie:
-            pass
+            st.markdown("#### Portail Censeur")
+            st.info(f"Connecté : **{nom_utilisateur}**")
+            options_menu = [
+                "Accueil",
+                "Tableau de Bord",
+                "Matières & Coeffs",
+                "Emploi du temps",
+                "Planification des évaluations",
+                "Cahier de Texte",
+                "Supervision cahier",
+                "Présence",
+                "Saisie des notes",
+                "Consultations des notes",
+                "Conseil de classe",
+                "Bulletins",
+                "Alerte Performance",
+                "Espace Enseignants",
+                "Enseignants",
+            ]
+            icons_menu = ['house', 'speedometer2', 'book', 'calendar3', 'calendar-event', 'journal-text', 'eye', 'check2-square', 'pencil-square', 'table', 'people', 'file-earmark-text', 'exclamation-triangle', 'person-video3', 'person-badge']
+            menu_key_val = "menu_censeur_etoile"
         elif role_utilisateur == "censeur":
             st.markdown("#### 📐 Portail Censeur")
             st.info(f"Connecté : **{nom_utilisateur}**")
