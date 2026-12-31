@@ -955,7 +955,7 @@ def main():
             "views.upload_programmes",
             "afficher_import_programmes",
         ),
-        "Encaissement": ("views.stats_encaissements", "afficher_stats_encaissements"),
+        "Encaissement": ("views.scolarite", "afficher_encaissement"),
         "Stats Encaissements": (
             "views.stats_encaissements",
             "afficher_stats_encaissements",
