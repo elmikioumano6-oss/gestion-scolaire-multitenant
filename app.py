@@ -970,7 +970,7 @@ def main():
             "views.journal_activite",
             "afficher_journal_activite",
         ),
-        "Messages": ("views.communication", "afficher_communication"),
+        "Messages": ("views.communication", "afficher_messages"),
         "Communication Groupée": (
             "views.communication",
             "afficher_communication_diffusion",

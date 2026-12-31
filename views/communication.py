@@ -168,4 +168,18 @@ def afficher_communication():
         db.close()
 
 # Alias
+def afficher_messages():
+    import streamlit as st
+    st.title('Messages')
+    st.caption('Messagerie interne et suivi des échanges avec les parents et le personnel.')
+    tab_inbox, tab_compose = st.tabs(['Boîte de réception', 'Nouveau message'])
+    with tab_inbox:
+        st.info('Aucun message récent pour le moment.')
+    with tab_compose:
+        dest = st.selectbox('Destinataire', ['Administration', 'Parents', 'Enseignants'])
+        sujet = st.text_input('Objet')
+        corps = st.text_area('Message')
+        if st.button('Envoyer le message'):
+            st.success(f'Message préparé pour {dest}.')
+
 afficher_communication_diffusion = afficher_communication
