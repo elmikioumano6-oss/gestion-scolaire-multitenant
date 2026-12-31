@@ -4,6 +4,7 @@ import unicodedata
 from database.db_config import SessionLocal
 from database.models import ActivityLog, Classe, Matiere, Programme, School
 import pandas as pd
+from sqlalchemy import and_, or_
 import streamlit as st
 
 SYNONYMES_MATIERES = {
@@ -37,12 +38,26 @@ def normaliser_nom_classe(nom_classe):
         return ""
     txt = str(nom_classe).strip().lower()
     txt = txt.replace("2nde", "seconde").replace("2e", "seconde")
-    txt = txt.replace("1ere", "premiere").replace("1ère", "premiere").replace("1e", "premiere")
+    txt = (
+        txt.replace("1ere", "premiere")
+        .replace("1ère", "premiere")
+        .replace("1e", "premiere")
+    )
     txt = txt.replace("tle", "terminale").replace("term", "terminale")
     # Normalisation des accents et espaces
     nfkd = unicodedata.normalize("NFKD", txt)
     sans_accent = "".join([c for c in nfkd if not unicodedata.combining(c)])
     return " ".join(sans_accent.split()).title()
+
+
+def _parse_positive_school_id(value):
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        sid = int(value)
+    except (TypeError, ValueError):
+        return None
+    return sid if sid > 0 else None
 
 
 def afficher_upload_programmes():
@@ -53,17 +68,27 @@ def afficher_upload_programmes():
     )
     st.markdown("---")
 
-    school_id = st.session_state.get("school_id")
-    is_super_admin = st.session_state.get("is_super_admin", False)
+    school_id = _parse_positive_school_id(st.session_state.get("school_id"))
+    is_super_admin = bool(st.session_state.get("is_super_admin", False))
+
+    if not school_id and not is_super_admin:
+        st.warning("⚠️ Veuillez vous connecter pour accéder à cette section.")
+        return
 
     db = SessionLocal()
     try:
         target_school_id = school_id
         if is_super_admin and not target_school_id:
-            ecole_defaut = db.query(School).first()
+            ecole_defaut = db.query(School).order_by(School.id.asc()).first()
             target_school_id = ecole_defaut.id if ecole_defaut else 1
 
-        resolved_school_id = school_id if school_id else target_school_id
+        resolved_school_id = _parse_positive_school_id(
+            school_id if school_id else target_school_id
+        )
+        if not resolved_school_id:
+            st.error("⚠️ Périmètre d'établissement invalide.")
+            return
+
         ecole_courante = (
             db.query(School).filter(School.id == resolved_school_id).first()
         )
@@ -76,10 +101,6 @@ def afficher_upload_programmes():
         db.close()
 
     cycle_en_cours = st.session_state.get("cycle_actif", "Collège")
-
-    if not school_id and not is_super_admin:
-        st.warning("⚠️ Veuillez vous connecter pour accéder à cette section.")
-        return
 
     st.markdown(
         f"### Import de données — **{school_name} ({cycle_en_cours})**"
@@ -111,7 +132,12 @@ def afficher_upload_programmes():
                         coef = float(row.get("Coefficient", 1) or 1)
                         vol = float(row.get("Volume Horaire Prévu", 45) or 45)
 
-                        if not nom_mat or nom_mat == "nan" or not nom_classe_brut or nom_classe_brut == "nan":
+                        if (
+                            not nom_mat
+                            or nom_mat == "nan"
+                            or not nom_classe_brut
+                            or nom_classe_brut == "nan"
+                        ):
                             continue
 
                         # Uniformisation propre du nom de la classe
@@ -121,37 +147,57 @@ def afficher_upload_programmes():
                         norm_classe = normaliser_chaine(nom_classe)
 
                         # Recherche ou création de la classe spécifique sans doublon
-                        classes_existantes = db.query(Classe).filter(
-                            Classe.school_id == resolved_school_id,
-                            Classe.cycle == cycle_en_cours,
-                        ).all()
-                        
+                        classes_existantes = (
+                            db.query(Classe)
+                            .filter(
+                                Classe.school_id == resolved_school_id,
+                                Classe.cycle == cycle_en_cours,
+                            )
+                            .all()
+                        )
+
                         classe_cible = next(
-                            (c for c in classes_existantes if normaliser_chaine(c.libelle or getattr(c, 'nom', '')) == norm_classe),
-                            None
+                            (
+                                c
+                                for c in classes_existantes
+                                if normaliser_chaine(
+                                    c.libelle or getattr(c, "nom", "")
+                                )
+                                == norm_classe
+                            ),
+                            None,
                         )
 
                         if not classe_cible:
                             classe_cible = Classe(
                                 school_id=resolved_school_id,
                                 cycle=cycle_en_cours,
-                                libelle=nom_classe
+                                libelle=nom_classe,
                             )
                             db.add(classe_cible)
                             db.flush()
 
                         # Recherche si un programme spécifique existe pour cette classe/niveau
-                        prog_classe = db.query(Programme).filter(
-                            Programme.school_id == resolved_school_id,
-                            Programme.nom_matiere == norm_mat,
-                            (Programme.code_matiere == norm_classe) | (Programme.classe == nom_classe)
-                        ).first()
+                        prog_classe = (
+                            db.query(Programme)
+                            .filter(
+                                and_(
+                                    Programme.school_id == resolved_school_id,
+                                    Programme.nom_matiere == norm_mat,
+                                    or_(
+                                        Programme.code_matiere == norm_classe,
+                                        Programme.classe == nom_classe,
+                                    ),
+                                )
+                            )
+                            .first()
+                        )
 
                         if prog_classe:
                             prog_classe.volume_horaire = vol
                             prog_classe.coefficient = coef
                             prog_classe.classe = nom_classe
-                            if hasattr(prog_classe, 'cycle'):
+                            if hasattr(prog_classe, "cycle"):
                                 prog_classe.cycle = cycle_en_cours
                             count_updated += 1
                         else:
@@ -163,7 +209,7 @@ def afficher_upload_programmes():
                                 volume_horaire=vol,
                                 coefficient=coef,
                             )
-                            if hasattr(nouveau_prog, 'cycle'):
+                            if hasattr(nouveau_prog, "cycle"):
                                 nouveau_prog.cycle = cycle_en_cours
                             db.add(nouveau_prog)
                             count_added += 1
@@ -173,13 +219,19 @@ def afficher_upload_programmes():
                             school_id=resolved_school_id,
                             timestamp=datetime.utcnow(),
                             username=st.session_state.get("username", "admin"),
-                            action=f"Import programmes par classe : {count_added} ajouts, {count_updated} màj ({cycle_en_cours})",
+                            action=(
+                                f"Import programmes par classe : {count_added} ajouts, "
+                                f"{count_updated} màj ({cycle_en_cours})"
+                            ),
                             module="Import Programmes",
                             statut="Succès",
                         )
                     )
                     db.commit()
-                    st.success(f"✅ Importation réussie : **{count_added}** ajout(s) et **{count_updated}** mise(s) à jour !")
+                    st.success(
+                        f"✅ Importation réussie : **{count_added}** ajout(s) et "
+                        f"**{count_updated}** mise(s) à jour !"
+                    )
                 except Exception as ex:
                     db.rollback()
                     st.error(f"⚠️ Erreur lors de l'enregistrement : {ex}")
@@ -187,6 +239,7 @@ def afficher_upload_programmes():
                     db.close()
         except Exception as e:
             st.error(f"⚠️ Erreur lors de la lecture du fichier : {e}")
+
 
 afficher_import_programmes_pdf = afficher_upload_programmes
 afficher_import_programmes = afficher_upload_programmes
