@@ -7,6 +7,16 @@ from database.models import Classe, Eleve, Matiere, Note, School
 import streamlit as st
 
 
+def _parse_positive_int(value):
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed > 0 else None
+
+
 def _normaliser_texte(texte):
     if not texte:
         return ""
@@ -30,11 +40,18 @@ def _get_secret():
 
 
 def _calculer_notes_hash_depuis_db(db, school_id, classe_id, eleve_id, semestre):
-    matieres_q = db.query(Matiere).filter(Matiere.classe_id == classe_id)
+    sid = _parse_positive_int(school_id)
+    cid = _parse_positive_int(classe_id)
+    eid = _parse_positive_int(eleve_id)
+    if not (sid and cid and eid):
+        return "", 0.0, 0.0, 0.0
+
+    matieres_q = db.query(Matiere).filter(
+        Matiere.classe_id == cid,
+        Matiere.school_id == sid,
+    )
     if hasattr(Matiere, "deleted_at"):
         matieres_q = matieres_q.filter(Matiere.deleted_at.is_(None))
-    if school_id:
-        matieres_q = matieres_q.filter(Matiere.school_id == school_id)
     matieres = matieres_q.all()
 
     vues = set()
@@ -47,12 +64,21 @@ def _calculer_notes_hash_depuis_db(db, school_id, classe_id, eleve_id, semestre)
     matieres = sorted(matieres_filt, key=lambda m: _normaliser_texte(_get_label(m)))
 
     ids_m = {m.id for m in matieres}
+    if not ids_m:
+        return "", 0.0, 0.0, 0.0
+
     notes_q = db.query(Note).filter(
-        Note.eleve_id == eleve_id,
+        Note.eleve_id == eid,
         Note.matiere_id.in_(ids_m),
         Note.valeur.isnot(None),
     )
-    notes = [n for n in notes_q.all() if str(getattr(n, "semestre", "")) == str(semestre)]
+    if hasattr(Note, "school_id"):
+        notes_q = notes_q.filter(Note.school_id == sid)
+
+    notes = [
+        n for n in notes_q.all()
+        if str(getattr(n, "semestre", "")) == str(semestre)
+    ]
 
     matrice = {m.id: {"devoirs": [], "interrogations": []} for m in matieres}
     for n in notes:
@@ -83,7 +109,9 @@ def _calculer_notes_hash_depuis_db(db, school_id, classe_id, eleve_id, semestre)
                 note_classe = val_dev
             else:
                 note_classe = val_inter
-            lignes_canon.append(f"{_normaliser_texte(_get_label(m))}:{coef_num:g}:{note_classe:.2f}")
+            lignes_canon.append(
+                f"{_normaliser_texte(_get_label(m))}:{coef_num:g}:{note_classe:.2f}"
+            )
             total_coef += coef_num
             total_pts_pond += note_classe * coef_num
         else:
@@ -101,9 +129,9 @@ def afficher_verification_bulletin():
     sid = params.get("sid", "")
     ay = params.get("ay", "2026-2027")
     sem = params.get("sem", "S1")
-    mat = params.get("mat", "")
-    nh_recu = params.get("nh", "")
-    sig_recu = params.get("sig", "")
+    mat = str(params.get("mat", "") or "").strip()
+    nh_recu = str(params.get("nh", "") or "").strip()
+    sig_recu = str(params.get("sig", "") or "").strip()
 
     if not (sid and mat and nh_recu and sig_recu):
         st.info("Scannez le QR code présent sur un bulletin officiel pour vérifier son authenticité.")
@@ -114,23 +142,30 @@ def afficher_verification_bulletin():
         st.error("Configuration incomplète : la clé secrète de vérification est absente.")
         return
 
+    school_id = _parse_positive_int(sid)
+    if not school_id:
+        st.error("❌ Bulletin invalide : identifiant d'établissement incorrect.")
+        return
+
     semestre_label = "Semestre 2" if str(sem).upper() == "S2" else "Semestre 1"
 
     db = SessionLocal()
     try:
-        try:
-            school_id = int(sid)
-        except ValueError:
-            st.error("❌ Bulletin invalide : identifiant d'établissement incorrect.")
-            return
-
         ecole = db.query(School).filter(School.id == school_id).first()
-        eleve = db.query(Eleve).filter(Eleve.school_id == school_id, Eleve.matricule == mat).first()
+        eleve = (
+            db.query(Eleve)
+            .filter(Eleve.school_id == school_id, Eleve.matricule == mat)
+            .first()
+        )
         if not eleve:
             st.error("❌ Bulletin inconnu : élève introuvable dans la base.")
             return
 
-        classe = db.query(Classe).filter(Classe.id == eleve.classe_id).first()
+        classe_q = db.query(Classe).filter(Classe.id == eleve.classe_id)
+        if hasattr(Classe, "school_id"):
+            classe_q = classe_q.filter(Classe.school_id == school_id)
+        classe = classe_q.first()
+
         classe_nom = _get_label(classe) if classe else ""
         classe_norm = _normaliser_texte(classe_nom)
 
@@ -138,7 +173,7 @@ def afficher_verification_bulletin():
             db, school_id, eleve.classe_id, eleve.id, semestre_label
         )
 
-        if not hmac.compare_digest(nh_db, nh_recu):
+        if not nh_db or not hmac.compare_digest(nh_db, nh_recu):
             st.error("❌ Bulletin modifié ou non concordant : les notes en base ont changé depuis l'édition.")
             return
 
