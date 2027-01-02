@@ -212,6 +212,13 @@ def _extraire_palette_depuis_b64(logo_b64, defaut_primaire="#800020", defaut_sec
         return defaut_primaire, defaut_secondaire
 
 
+def _devise_ecole(charte):
+    ec=charte.get("ecole")
+    for k in ("devise","motto","slogan"):
+        v=getattr(ec,k,None) if ec is not None else None
+        if isinstance(v,str) and v.strip(): return v.strip()
+    return "EXCELLENCE-PERSEVERANCE-REUSSITE"
+
 def _resoudre_charte_paie(db, school_id):
     ecole = (
         db.query(School).filter(School.id == school_id).first()
@@ -574,7 +581,7 @@ def afficher_etat_paie_administration(mois, date_paie):
             + f"th {{ background-color: {couleur_primaire}; color: {texte_primaire}; text-align: center; }}</style></head><body>"
             + "<div style='text-align:center; margin-bottom:15px;'>"
             + f"<button onclick='window.print()' style='background:{couleur_secondaire}; color:{texte_secondaire}; padding:10px 24px; font-weight:bold; border:none; border-radius:6px; cursor:pointer;'>Imprimer</button></div>"
-            + f"<div style='width:277mm; margin:0 auto; background:#FFF; padding:12mm; border:1.5px solid {couleur_secondaire};'>"
+            + f"<div style='width:100%;max-width:100%;box-sizing:border-box; margin:0 auto; background:#FFF; padding:12mm; border:1.5px solid {couleur_secondaire};'>"
             + "<table><tr><td style='border:none; display:flex; align-items:center; gap:10px; font-weight:bold;'>" + logo_img_tag + "<span>" + nom_ecole + "<br>" + adresse_ecole + "</span></td>"
             + "<td style='border:none; text-align:right;'><b>ETAT DE PAIE - ADMINISTRATIF</b><br>Mois : <b>" + str(mois) + "</b><br>Date : <b>" + date_paie.strftime("%d/%m/%Y") + "</b></td></tr></table>"
             + "<table><thead><tr><th>N°</th><th>Nom & Prénom</th><th>Poste</th><th>Salaire de Base</th><th>Primes</th><th>Acomptes</th><th>Net à Payer</th><th>Signature</th></tr></thead>"
@@ -582,7 +589,7 @@ def afficher_etat_paie_administration(mois, date_paie):
             + f"<tfoot><tr style='background:{couleur_secondaire}; color:{texte_secondaire}; font-weight:bold;'><td colspan='6' style='text-align:right;'>TOTAL GENERAL :</td>"
             + "<td style='text-align:right;'>" + format_fcfa(total_net_global) + " FCFA</td><td></td></tr></tfoot></table></div></body></html>"
         )
-        components.html(html_content, height=620, scrolling=True)
+        components.html(html_content, height=620, scrolling=False)
     except Exception as e:
         st.error(f"Erreur technique (Administration) : {e}")
     finally:
@@ -958,7 +965,7 @@ def afficher_etat_paie_vacataires(mois, date_paie, cycle_filtre="Tous les cycles
             + f"th {{ background-color: {couleur_primaire}; color: {texte_primaire}; text-align: center; }}</style></head><body>"
             + "<div style='text-align:center; margin-bottom:15px;'>"
             + f"<button onclick='window.print()' style='background:{couleur_secondaire}; color:{texte_secondaire}; padding:10px 24px; font-weight:bold; border:none; border-radius:6px; cursor:pointer;'>" + titre_bouton_imprimer + "</button></div>"
-            + f"<div style='width:277mm; margin:0 auto; background:#FFF; padding:12mm; border:1.5px solid {couleur_secondaire};'>"
+            + f"<div style='width:100%;max-width:100%;box-sizing:border-box; margin:0 auto; background:#FFF; padding:12mm; border:1.5px solid {couleur_secondaire};'>"
             + "<table><tr><td style='border:none; display:flex; align-items:center; gap:10px; font-weight:bold;'>" + logo_img_tag + "<span>" + nom_ecole + "<br>" + adresse_ecole + "</span></td>"
             + "<td style='border:none; text-align:right;'><b>ÉTAT RÉCAPITULATIF DE PAIE - VACATAIRES (" + cycle_upper_str + ")</b><br>Période : <b>" + str(mois) + "</b><br>Date d'édition : <b>" + date_paie.strftime("%d/%m/%Y") + "</b></td></tr></table>"
             + "<table><thead><tr><th>N°</th><th>Nom & Prénom</th><th>Matières Enseignées</th><th>Volume Horaire</th><th>Taux Horaire</th><th>Montant Brut</th><th>Retenues</th><th>Acomptes</th><th>Net à Payer (FCFA)</th><th>Visa & Signature</th></tr></thead>"
@@ -967,7 +974,7 @@ def afficher_etat_paie_vacataires(mois, date_paie, cycle_filtre="Tous les cycles
             + "<td style='text-align:center;'>" + f"{total_heures_global:g} h" + "</td><td colspan='4' style='text-align:right;'>TOTAL GÉNÉRAL NET :</td>"
             + "<td style='text-align:right;'>" + format_fcfa(total_net_global) + " FCFA</td><td></td></tr></tfoot></table></div></body></html>"
         )
-        components.html(html_content, height=620, scrolling=True)
+        components.html(html_content, height=620, scrolling=False)
     except Exception as e:
         st.error(f"Erreur technique (Vacataires) : {e}")
     finally:

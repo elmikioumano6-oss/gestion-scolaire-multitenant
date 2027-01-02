@@ -110,7 +110,7 @@ def init_tenant_context():
         else:
             if "school_id" not in st.session_state:
                 st.session_state["school_id"] = None
-                st.session_state["school_name"] = "Gestion Scolaire Pro"
+                st.session_state["school_name"] = "Plateforme Globale"
 
 
 def _resoudre_fonction_vue(module, nom_fonction):
@@ -200,34 +200,258 @@ def _sync_school_assets(school_code, school_name, school_name_actuel):
     except Exception:
         pass
 
-    manifest_data = {
-        "name": school_name_actuel,
-        "short_name": "ERP Scolaire",
-        "start_url": "/",
-        "display": "standalone",
-        "background_color": "#0b131d",
-        "theme_color": "#111827",
-        "icons": [
-            {
-                "src": (
-                    logo_standardise
-                    if os.path.exists(logo_standardise)
-                    else "Logo Gestion Scolaire Pro.png"
-                ),
-                "sizes": "192x192 512x512",
-                "type": "image/png",
-            }
-        ],
-    }
-
-    # Désactivé : évite la réécriture multi-tenant de manifest.json sur disque
-
     return logo_standardise
 
 
-def main():
-    start_total = time.time()
+def _build_super_admin_menu(nom_utilisateur: str):
+    st.markdown("#### 🏛️ Gouvernance ERP")
+    st.info(f"Connecté : **{nom_utilisateur}**")
+    options_menu = [
+        "📊 Pilotage & BI",
+        "🏢 Gestion des Tenants",
+        "👥 IAM & Sécurité",
+        "📜 Piste d'Audit",
+        "💾 Infrastructure & Backup",
+        "🩺 Santé & Diagnostic",
+        "⚙️ Paramètres Système",
+    ]
+    icons_menu = [
+        "speedometer2",
+        "globe",
+        "shield-lock",
+        "clock-history",
+        "database",
+        "heart-pulse",
+        "gear",
+    ]
+    return options_menu, icons_menu, "menu_super_admin_erp"
 
+
+def _build_tenant_menu(
+    role_utilisateur: str,
+    nom_utilisateur: str,
+    cycles_disponibles: list[str],
+    index_actuel: int,
+    menu_unifie: bool,
+):
+    if role_utilisateur == "inspecteur":
+        st.markdown("#### 🔍 Portail Inspecteur")
+        st.info(f"Connecté : **{nom_utilisateur}**")
+        return (
+            ["Espace Inspection", "Supervision cahier"],
+            ["clipboard-check", "eye"],
+            "menu_inspecteur",
+        )
+
+    if role_utilisateur == "censeur" and menu_unifie:
+        st.markdown("#### Portail Censeur")
+        st.info(f"Connecté : **{nom_utilisateur}**")
+        options_menu = [
+            "Accueil",
+            "Tableau de Bord",
+            "Matières & Coeffs",
+            "Emploi du temps",
+            "Planification des évaluations",
+            "Cahier de Texte",
+            "Supervision cahier",
+            "Présence",
+            "Saisie des notes",
+            "Consultations des notes",
+            "Conseil de classe",
+            "Bulletins",
+            "Alerte Performance",
+            "Espace Enseignants",
+            "Enseignants",
+        ]
+        icons_menu = [
+            "house",
+            "speedometer2",
+            "book",
+            "calendar3",
+            "calendar-event",
+            "journal-text",
+            "eye",
+            "check2-square",
+            "pencil-square",
+            "table",
+            "people",
+            "file-earmark-text",
+            "exclamation-triangle",
+            "person-video3",
+            "person-badge",
+        ]
+        return options_menu, icons_menu, "menu_censeur_etoile"
+
+    if role_utilisateur == "censeur":
+        st.markdown("#### 📐 Portail Censeur")
+        st.info(f"Connecté : **{nom_utilisateur}**")
+        niveau_actif = st.selectbox(
+            "Cycle actif",
+            cycles_disponibles,
+            index=index_actuel,
+            key="global_niveau_actif_censeur",
+        )
+        st.session_state["cycle_actif"] = niveau_actif
+        st.markdown(
+            "<hr style='margin: 0.5rem 0 0.5rem 0; border-color:"
+            " rgba(255,255,255,0.1);'>",
+            unsafe_allow_html=True,
+        )
+        options_menu = [
+            "Accueil",
+            "Tableau de Bord",
+            "Matières & Coeffs",
+            "Classes & Tarifs",
+            "Emploi du temps",
+            "Planification des évaluations",
+            "Cahier de Texte",
+            "Supervision cahier",
+            "Présence",
+            "Conseil de classe",
+            "Bulletins",
+            "Alerte Performance",
+            "Enseignants",
+            "Paramètres",
+            "Messages",
+            "Communication Groupée",
+            "Notifications",
+        ]
+        icons_menu = [
+            "house",
+            "speedometer2",
+            "book",
+            "grid",
+            "calendar-week",
+            "clock",
+            "journal-text",
+            "eye",
+            "check-circle",
+            "award",
+            "journal-richtext",
+            "exclamation-triangle",
+            "person-badge",
+            "gear",
+            "chat-dots",
+            "megaphone",
+            "bell",
+        ]
+        return options_menu, icons_menu, "menu_censeur"
+
+    if role_utilisateur == "enseignant":
+        st.markdown("#### 👨‍🏫 Portail Enseignant")
+        st.info(f"Connecté : **{nom_utilisateur}**")
+        return ["Espace Enseignants"], ["person-video3"], "menu_enseignant"
+
+    if role_utilisateur == "parent":
+        st.markdown("#### 👨‍👩‍👧 Portail Famille")
+        st.info(f"Connecté : **{nom_utilisateur}**")
+        return (
+            ["Espace Parent", "Messages"],
+            ["house-heart", "chat-dots"],
+            "menu_parent",
+        )
+
+    st.markdown("#### 🏫 Pilotage Administratif")
+    niveau_actif = st.selectbox(
+        "Cycle actif",
+        cycles_disponibles,
+        index=index_actuel,
+        key="global_niveau_actif",
+    )
+    st.session_state["cycle_actif"] = niveau_actif
+    st.markdown(
+        "<hr style='margin: 0.5rem 0 0.5rem 0; border-color:"
+        " rgba(255,255,255,0.1);'>",
+        unsafe_allow_html=True,
+    )
+    options_menu = [
+        "Accueil",
+        "Tableau de Bord",
+        "Année Scolaire",
+        "Clôture d'Année",
+        "Matières & Coeffs",
+        "Classes & Tarifs",
+        "Inscription Élèves",
+        "Import Massif Élèves",
+        "Cartes Scolaires",
+        "Emploi du temps",
+        "Planification des évaluations",
+        "Cahier de Texte",
+        "Supervision cahier",
+        "Présence",
+        "Saisie des notes",
+        "Consultations des notes",
+        "Espace Inspection",
+        "Conseil de classe",
+        "Bulletins",
+        "Alerte Performance",
+        "Espace Enseignants",
+        "Enseignants",
+        "Personnels et rôles",
+        "Gestion Comptes",
+        "Import Programmes PDF",
+        "Encaissement",
+        "Stats Encaissements",
+        "Tableau Finances",
+        "Soldes & Impayés",
+        "Dépenses",
+        "Fiches de Paie",
+        "Rapports",
+        "Paramètres",
+        "Journal d'activité",
+        "Messages",
+        "Communication Groupée",
+        "Notifications",
+        "Espace Parent",
+        "Backup",
+        "🩺 Santé & Diagnostic",
+    ]
+    icons_menu = [
+        "house",
+        "speedometer2",
+        "calendar",
+        "calendar-x",
+        "book",
+        "grid",
+        "person-plus",
+        "file-excel",
+        "card-text",
+        "calendar-week",
+        "clock",
+        "journal-text",
+        "eye",
+        "check-circle",
+        "pencil-square",
+        "search",
+        "clipboard-check",
+        "award",
+        "journal-richtext",
+        "exclamation-triangle",
+        "person-video3",
+        "person-badge",
+        "shield-lock",
+        "people",
+        "file-pdf",
+        "cash-coin",
+        "bar-chart-fill",
+        "wallet2",
+        "receipt",
+        "file-earmark-text",
+        "file-earmark-bar-graph",
+        "file-earmark-bar-graph",
+        "gear",
+        "clock-history",
+        "chat-dots",
+        "megaphone",
+        "bell",
+        "house-heart",
+        "database",
+        "heart-pulse",
+    ]
+    return options_menu, icons_menu, "menu_principal_admin"
+
+
+def main():
     st.set_page_config(
         page_title="Gestion Scolaire Pro - SaaS",
         page_icon="🚀",
@@ -235,7 +459,6 @@ def main():
         initial_sidebar_state="expanded",
     )
 
-    # --- VÉRIFICATION PUBLIQUE DES BULLETINS VIA QR CODE ---
     if st.query_params.get("page") == "verifier":
         st.markdown(
             '<style>[data-testid="stSidebar"] { display: none !important; }</style>',
@@ -250,7 +473,6 @@ def main():
             st.error("Impossible de vérifier le bulletin pour le moment.")
         st.stop()
 
-    # --- GESTION ROBUSTE ET UNIFORMISÉE DU LOGO MOBILE ET PWA ---
     school_code = str(st.session_state.get("school_code", "")).strip().upper()
     school_name = str(st.session_state.get("school_name", "")).strip().lower()
     school_name_actuel = st.session_state.get("school_name", "ERP Scolaire")
@@ -271,13 +493,10 @@ def main():
         unsafe_allow_html=True,
     )
 
-    # --- STYLE CSS AVANCÉ POUR UNE BARRE DE DÉFILEMENT ULTRA-VISIBLE ET LARGE ---
     st.markdown(
         """
         <style>
-            section[data-testid="stSidebar"] {
-                overflow: hidden !important;
-            }
+            section[data-testid="stSidebar"] { overflow: hidden !important; }
             section[data-testid="stSidebar"] > div:first-child {
                 overflow-y: scroll !important;
                 height: 100vh !important;
@@ -302,41 +521,21 @@ def main():
             section[data-testid="stSidebar"] ::-webkit-scrollbar-thumb:hover {
                 background: #ff8800 !important;
             }
-            ::-webkit-scrollbar {
-                width: 12px;
-                height: 12px;
-            }
-            ::-webkit-scrollbar-track {
-                background: #0e1117;
-                border-radius: 6px;
-            }
-            ::-webkit-scrollbar-thumb {
-                background: #3b82f6;
-                border-radius: 6px;
-                border: 2px solid #0e1117;
-            }
-            ::-webkit-scrollbar-thumb:hover {
-                background: #60a5fa;
-            }
         </style>
         """,
         unsafe_allow_html=True,
     )
 
     if not st.session_state.get("db_initialized", False):
-        t0 = time.time()
         try:
             init_db()
-            logger.info(f"DB Initialisée en {time.time() - t0:.2f} s")
         except Exception as e:
             logger.error(
                 f"Erreur critique lors de l'initialisation de la DB : {e}"
             )
         st.session_state["db_initialized"] = True
 
-    t0 = time.time()
     init_tenant_context()
-    logger.info(f"Contexte Tenant initialisé en {time.time() - t0:.2f} s")
 
     st.session_state.setdefault("authenticated", False)
     st.session_state.setdefault("role", "login")
@@ -363,36 +562,32 @@ def main():
         return
 
     nom_utilisateur = st.session_state.get("username")
-    role_utilisateur = str(st.session_state.get("role", "")).lower()
-    is_super_admin = st.session_state.get("is_super_admin", False)
 
-    if nom_utilisateur and "rahmat" in nom_utilisateur.lower():
-        is_super_admin = False
-        st.session_state["is_super_admin"] = False
-
-    # --- SÉCURISATION TRANSACTIONNELLE DE LA BASE DE DONNÉES ---
     db_sec = SessionLocal()
     try:
-        current_user = None
-        try:
-            current_user = (
-                db_sec.query(User)
-                .filter(User.username == nom_utilisateur)
-                .first()
-                if nom_utilisateur
-                else None
-            )
-        except Exception as db_query_error:
-            logger.error(
-                f"Erreur de requête utilisateur en DB : {db_query_error}"
-            )
-
+        current_user = (
+            db_sec.query(User)
+            .filter(User.username == nom_utilisateur)
+            .first()
+            if nom_utilisateur
+            else None
+        )
         if not current_user:
             st.warning("Session expirée ou utilisateur introuvable.")
             st.session_state.clear()
             st.rerun()
 
-        if current_user.school_id and not st.session_state.get("school_id"):
+        role_effectif = (
+            str(getattr(current_user, "role", "") or "").strip().lower()
+        )
+        is_super_admin = (
+            role_effectif in {"super_admin", "superadmin"}
+            and getattr(current_user, "school_id", None) is None
+        )
+        st.session_state["role"] = role_effectif
+        st.session_state["is_super_admin"] = is_super_admin
+
+        if current_user.school_id and not is_super_admin:
             st.session_state["school_id"] = current_user.school_id
             school_obj = (
                 db_sec.query(School)
@@ -402,40 +597,32 @@ def main():
             if school_obj:
                 st.session_state["school_name"] = school_obj.nom
                 st.session_state["school_code"] = school_obj.code
-
-        if current_user.school_id and not _app_has_school_admin(
-            current_user, current_user.school_id
+                if not _app_has_school_admin(
+                    current_user, current_user.school_id
+                ) and not getattr(school_obj, "actif", True):
+                    st.session_state.clear()
+                    st.error(
+                        f"L'établissement '{school_obj.nom}' a été suspendu."
+                    )
+                    st.stop()
+        elif is_super_admin and not st.session_state.get(
+            "super_admin_impersonating"
         ):
-            ecole_verif = (
-                db_sec.query(School)
-                .filter(School.id == current_user.school_id)
-                .first()
-            )
-            if ecole_verif and not getattr(ecole_verif, "actif", True):
-                st.session_state.clear()
-                st.error(
-                    f"L'établissement '{ecole_verif.nom}' a été suspendu."
-                )
-                st.stop()
+            st.session_state["school_id"] = None
+            st.session_state["school_name"] = "Plateforme Globale"
+            st.session_state.pop("school_code", None)
 
-        if not _app_has_school_admin(
-            current_user, st.session_state.get("school_id")
-        ) and getattr(current_user, "changer_mdp_requis", False):
+        if not is_super_admin and getattr(
+            current_user, "changer_mdp_requis", False
+        ):
             st.markdown(
                 '<style>[data-testid="stSidebar"] { display: none !important; }</style>',
                 unsafe_allow_html=True,
             )
             st.markdown(
-                "<br><h2 style='text-align: center; color: #C5A059;'>Sécurité"
-                " Obligatoire</h2>",
+                "<br><h2 style='text-align: center; color: #C5A059;'>Sécurité Obligatoire</h2>",
                 unsafe_allow_html=True,
             )
-            st.markdown(
-                "<p style='text-align: center;'>Veuillez définir votre nouveau"
-                " mot de passe personnel.</p>",
-                unsafe_allow_html=True,
-            )
-
             col_c1, col_c2, col_c3 = st.columns([1, 2, 1])
             with col_c2:
                 with st.form("form_securite_mdp_force"):
@@ -445,45 +632,35 @@ def main():
                     confirme_p = st.text_input(
                         "Confirmer le nouveau mot de passe", type="password"
                     )
-                    submit_btn = st.form_submit_button(
+                    if st.form_submit_button(
                         "Enregistrer", use_container_width=True, type="primary"
-                    )
-
-                    if submit_btn:
+                    ):
                         if not re.match(
                             r"^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)[A-Za-z\d@$!%*?&]{8,}$",
                             nouveau_p,
                         ):
                             st.error(
-                                "Le mot de passe doit contenir au moins 8"
-                                " caractères, une majuscule et un chiffre."
+                                "Le mot de passe doit contenir au moins 8 caractères, une majuscule et un chiffre."
                             )
                         elif nouveau_p != confirme_p:
                             st.error("Les mots de passe ne correspondent pas.")
                         else:
-                            try:
-                                import bcrypt
+                            import bcrypt
 
-                                salt = bcrypt.gensalt()
-                                hashed = bcrypt.hashpw(
-                                    nouveau_p.encode("utf-8"), salt
-                                )
-                                current_user.password = hashed.decode("utf-8")
-                                current_user.changer_mdp_requis = False
-                                db_sec.commit()
-                                st.success("Succès ! Chargement...")
-                                st.rerun()
-                            except Exception as ex:
-                                db_sec.rollback()
-                                st.error(f"Erreur : {ex}")
+                            hashed = bcrypt.hashpw(
+                                nouveau_p.encode("utf-8"), bcrypt.gensalt()
+                            ).decode("utf-8")
+                            current_user.password = hashed
+                            current_user.changer_mdp_requis = False
+                            db_sec.commit()
+                            st.success("Succès ! Chargement...")
+                            st.rerun()
             return
-
     except Exception as e:
         db_sec.rollback()
         logger.error(f"Erreur critique dans le gardien de sécurité : {e}")
         st.error(
-            "Une erreur critique est survenue lors de la vérification de la"
-            " session. Veuillez rafraîchir."
+            "Une erreur critique est survenue lors de la vérification de la session."
         )
         return
     finally:
@@ -498,41 +675,29 @@ def main():
             school_name = (
                 str(st.session_state.get("school_name", "")).strip().lower()
             )
-
             logo_file = None
-            fichiers_racine = os.listdir(".")
-
-            mots_cles = [school_code, school_name]
-            mots_cles_propres = [
-                re.sub(r"[^a-z0-9]", "", m.lower()) for m in mots_cles if m
-            ]
-
-            for fichier in fichiers_racine:
-                if fichier.lower().endswith(
-                    (".png", ".jpg", ".jpeg", ".webp")
-                ):
-                    nom_fichier_clean = re.sub(
-                        r"[^a-z0-9]", "", fichier.lower()
-                    )
+            for fichier in os.listdir("."):
+                if fichier.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
+                    nom_fichier_clean = re.sub(r"[^a-z0-9]", "", fichier.lower())
                     if any(
                         mot in nom_fichier_clean
-                        for mot in mots_cles_propres
+                        for mot in [
+                            re.sub(r"[^a-z0-9]", "", m.lower())
+                            for m in (school_code, school_name)
+                            if m
+                        ]
                         if len(mot) > 2
                     ):
                         logo_file = fichier
                         break
-
             if not logo_file and school_id:
                 candidate = f"logo_{school_id}.png"
                 if os.path.exists(candidate):
                     logo_file = candidate
-
-            if not logo_file and os.path.exists(
-                "Logo Gestion Scolaire Pro.png"
-            ):
+            if not logo_file and os.path.exists("Logo Gestion Scolaire Pro.png"):
                 logo_file = "Logo Gestion Scolaire Pro.png"
 
-            col_logo1, col_logo2, col_logo3 = st.columns([1, 2, 1])
+            _, col_logo2, _ = st.columns([1, 2, 1])
             with col_logo2:
                 if logo_file and os.path.exists(logo_file):
                     st.image(logo_file, width=100)
@@ -545,23 +710,19 @@ def main():
             pass
 
         nom_affiche_ecole = st.session_state.get(
-            "school_name", "Gestion Scolaire Pro"
+            "school_name", "Plateforme Globale"
         )
         st.markdown(
-            """
-                <div style="text-align: left; margin-top: -5px;">
-                    <h3 style="color: #C5A059; font-size: 1.1rem; font-weight: 700; margin-bottom: 0px;">{}</h3>
-                    <p style='color: #D4AF37; font-size: 0.8rem; font-style: italic; margin-top: 2px;'>Gestion Scolaire Pro</p>
-                </div>
-            """.format(
-                nom_affiche_ecole
-            ),
+            f"""
+            <div style="text-align: left; margin-top: -5px;">
+                <h3 style="color: #C5A059; font-size: 1.1rem; font-weight: 700; margin-bottom: 0px;">{nom_affiche_ecole}</h3>
+                <p style='color: #D4AF37; font-size: 0.8rem; font-style: italic; margin-top: 2px;'>Gestion Scolaire Pro</p>
+            </div>
+            """,
             unsafe_allow_html=True,
         )
-
         st.markdown(
-            "<hr style='margin: 0.5rem 0 0.8rem 0; border-color: rgba(197,"
-            " 160, 89, 0.3);'>",
+            "<hr style='margin: 0.5rem 0 0.8rem 0; border-color: rgba(197, 160, 89, 0.3);'>",
             unsafe_allow_html=True,
         )
 
@@ -573,259 +734,25 @@ def main():
             else 2
         )
 
-        if is_super_admin:
-            st.markdown("#### 🏛️ Gouvernance ERP")
-            st.info(f"Connecté : **{nom_utilisateur}**")
-            options_menu = [
-                "📊 Pilotage & BI",
-                "🏢 Gestion des Tenants",
-                "👥 IAM & Sécurité",
-                "📜 Piste d'Audit",
-                "💾 Infrastructure & Backup",
-                "🩺 Santé & Diagnostic",
-                "⚙️ Paramètres Système",
-            ]
-            icons_menu = [
-                "speedometer2",
-                "globe",
-                "shield-lock",
-                "clock-history",
-                "database",
-                "heart-pulse",
-                "gear",
-            ]
-            menu_key_val = "menu_super_admin_erp"
-
-        elif role_utilisateur == "inspecteur":
-            st.markdown("#### 🔍 Portail Inspecteur")
-            st.info(f"Connecté : **{nom_utilisateur}**")
-            options_menu = [
-                "Espace Inspection",
-                "Supervision cahier",
-            ]
-            icons_menu = ["clipboard-check", "eye"]
-            menu_key_val = "menu_inspecteur"
-
         _code_menu = str(st.session_state.get("school_code", "")).strip().upper()
         _id_menu = st.session_state.get("school_id")
         _menu_unifie = (_code_menu in {"CSP L'ÉTOILE DU SUCCES"}) or (
             _id_menu in {2} if _id_menu is not None else False
         )
-        if role_utilisateur == "censeur" and _menu_unifie:
-            st.markdown("#### Portail Censeur")
-            st.info(f"Connecté : **{nom_utilisateur}**")
-            options_menu = [
-                "Accueil",
-                "Tableau de Bord",
-                "Matières & Coeffs",
-                "Emploi du temps",
-                "Planification des évaluations",
-                "Cahier de Texte",
-                "Supervision cahier",
-                "Présence",
-                "Saisie des notes",
-                "Consultations des notes",
-                "Conseil de classe",
-                "Bulletins",
-                "Alerte Performance",
-                "Espace Enseignants",
-                "Enseignants",
-            ]
-            icons_menu = [
-                "house",
-                "speedometer2",
-                "book",
-                "calendar3",
-                "calendar-event",
-                "journal-text",
-                "eye",
-                "check2-square",
-                "pencil-square",
-                "table",
-                "people",
-                "file-earmark-text",
-                "exclamation-triangle",
-                "person-video3",
-                "person-badge",
-            ]
-            menu_key_val = "menu_censeur_etoile"
-        elif role_utilisateur == "censeur":
-            st.markdown("#### 📐 Portail Censeur")
-            st.info(f"Connecté : **{nom_utilisateur}**")
-            niveau_actif = st.selectbox(
-                "Cycle actif",
-                cycles_disponibles,
-                index=index_actuel,
-                key="global_niveau_actif_censeur",
+
+        if is_super_admin:
+            options_menu, icons_menu, menu_key_val = _build_super_admin_menu(
+                nom_utilisateur
             )
-            st.session_state["cycle_actif"] = niveau_actif
-            st.markdown(
-                "<hr style='margin: 0.5rem 0 0.5rem 0; border-color:"
-                " rgba(255,255,255,0.1);'>",
-                unsafe_allow_html=True,
-            )
-
-            options_menu = [
-                "Accueil",
-                "Tableau de Bord",
-                "Matières & Coeffs",
-                "Classes & Tarifs",
-                "Emploi du temps",
-                "Planification des évaluations",
-                "Cahier de Texte",
-                "Supervision cahier",
-                "Présence",
-                "Conseil de classe",
-                "Bulletins",
-                "Alerte Performance",
-                "Enseignants",
-                "Paramètres",
-                "Messages",
-                "Communication Groupée",
-                "Notifications",
-            ]
-            icons_menu = [
-                "house",
-                "speedometer2",
-                "book",
-                "grid",
-                "calendar-week",
-                "clock",
-                "journal-text",
-                "eye",
-                "check-circle",
-                "award",
-                "journal-richtext",
-                "exclamation-triangle",
-                "person-badge",
-                "gear",
-                "chat-dots",
-                "megaphone",
-                "bell",
-            ]
-            menu_key_val = "menu_censeur"
-
-        elif role_utilisateur == "enseignant":
-            st.markdown("#### 👨‍🏫 Portail Enseignant")
-            st.info(f"Connecté : **{nom_utilisateur}**")
-            options_menu = ["Espace Enseignants"]
-            icons_menu = ["person-video3"]
-            menu_key_val = "menu_enseignant"
-
-        elif role_utilisateur == "parent":
-            st.markdown("#### 👨‍👩‍👧 Portail Famille")
-            st.info(f"Connecté : **{nom_utilisateur}**")
-            options_menu = ["Espace Parent", "Messages"]
-            icons_menu = ["house-heart", "chat-dots"]
-            menu_key_val = "menu_parent"
-
         else:
-            st.markdown("#### 🏫 Pilotage Administratif")
-            niveau_actif = st.selectbox(
-                "Cycle actif",
-                cycles_disponibles,
-                index=index_actuel,
-                key="global_niveau_actif",
-            )
-            st.session_state["cycle_actif"] = niveau_actif
-            st.markdown(
-                "<hr style='margin: 0.5rem 0 0.5rem 0; border-color:"
-                " rgba(255,255,255,0.1);'>",
-                unsafe_allow_html=True,
+            options_menu, icons_menu, menu_key_val = _build_tenant_menu(
+                role_utilisateur=role_effectif,
+                nom_utilisateur=nom_utilisateur,
+                cycles_disponibles=cycles_disponibles,
+                index_actuel=index_actuel,
+                menu_unifie=_menu_unifie,
             )
 
-            options_menu = [
-                "Accueil",
-                "Tableau de Bord",
-                "Année Scolaire",
-                "Clôture d'Année",
-                "Matières & Coeffs",
-                "Classes & Tarifs",
-                "Inscription Élèves",
-                "Import Massif Élèves",
-                "Cartes Scolaires",
-                "Emploi du temps",
-                "Planification des évaluations",
-                "Cahier de Texte",
-                "Supervision cahier",
-                "Présence",
-                "Saisie des notes",
-                "Consultations des notes",
-                "Espace Inspection",
-                "Conseil de classe",
-                "Bulletins",
-                "Alerte Performance",
-                "Espace Enseignants",
-                "Enseignants",
-                "Personnels et rôles",
-                "Gestion Comptes",
-                "Import Programmes PDF",
-                "Encaissement",
-                "Stats Encaissements",
-                "Tableau Finances",
-                "Soldes & Impayés",
-                "Dépenses",
-                "Fiches de Paie",
-                "Rapports",
-                "Paramètres",
-                "Journal d'activité",
-                "Messages",
-                "Communication Groupée",
-                "Notifications",
-                "Espace Parent",
-                "Backup",
-                "🩺 Santé & Diagnostic",
-            ]
-            icons_menu = [
-                "house",
-                "speedometer2",
-                "calendar",
-                "calendar-x",
-                "book",
-                "grid",
-                "person-plus",
-                "file-excel",
-                "card-text",
-                "calendar-week",
-                "clock",
-                "journal-text",
-                "eye",
-                "check-circle",
-                "pencil-square",
-                "search",
-                "clipboard-check",
-                "award",
-                "journal-richtext",
-                "exclamation-triangle",
-                "person-video3",
-                "person-badge",
-                "shield-lock",
-                "people",
-                "file-pdf",
-                "cash-coin",
-                "bar-chart-fill",
-                "wallet2",
-                "receipt",
-                "file-earmark-text",
-                "file-earmark-bar-graph",
-                "file-earmark-bar-graph",
-                "gear",
-                "clock-history",
-                "chat-dots",
-                "megaphone",
-                "bell",
-                "house-heart",
-                "database",
-                "heart-pulse",
-            ]
-            menu_key_val = "menu_principal_admin"
-
-        if "options_menu" not in locals() or not options_menu:
-            options_menu = ["Accueil"]
-        if "icons_menu" not in locals() or len(icons_menu) != len(options_menu):
-            icons_menu = ["house"] * len(options_menu)
-        if "menu_key_val" not in locals() or not menu_key_val:
-            menu_key_val = "menu_principal_default"
         page_demandee = st.query_params.get("page", options_menu[0])
         default_idx = (
             options_menu.index(page_demandee)
@@ -861,18 +788,15 @@ def main():
         )
 
         st.query_params["user"] = nom_utilisateur
-        st.query_params["role"] = role_utilisateur
+        st.query_params["role"] = role_effectif
         st.query_params["page"] = menu_option
 
         st.markdown("---")
         libelle_annee = get_libelle_annee_courante(
-            st.session_state.get("school_id"),
-            bool(st.session_state.get("is_super_admin", False)),
+            st.session_state.get("school_id"), is_super_admin
         )
         st.markdown(
-            f"<div style='text-align: center; color: #C5A059; font-size:"
-            f" 0.75rem;'>Année Scolaire : <b>{libelle_annee}</b><br>Niamey,"
-            " Niger</div>",
+            f"<div style='text-align: center; color: #C5A059; font-size: 0.75rem;'>Année Scolaire : <b>{libelle_annee}</b><br>Niamey, Niger</div>",
             unsafe_allow_html=True,
         )
         st.markdown("<br>", unsafe_allow_html=True)
@@ -882,7 +806,6 @@ def main():
         ):
             st.session_state.clear()
             st.query_params.clear()
-            st.success("Déconnexion réussie !")
             st.rerun()
 
     ROUTES = {
@@ -901,21 +824,17 @@ def main():
         "⚙️ Paramètres Système": ("views.parametres", "afficher_parametres"),
         "Administration Globale": ("views.super_admin", "afficher_super_admin"),
         "Accueil": ("views.accueil", "afficher_accueil"),
-        "Tableau de Bord": ("views.tableau_de_bord", "afficher_tableau_de_bord"),
+        "Tableau de Bord": ("views.accueil", "afficher_accueil"),
         "Année Scolaire": ("views.annee_scolaire", "afficher_annee_scolaire"),
         "Clôture d'Année": ("views.cloture_annee", "afficher_cloture_annee"),
         "Matières & Coeffs": ("views.matieres", "afficher_matieres"),
         "Classes & Tarifs": ("views.classes", "afficher_classes"),
         "Inscription Élèves": ("views.eleves", "afficher_eleves"),
-        "Import Massif Élèves": ("views.import_masse", "afficher_import_masse"),
-        "Cartes Scolaires": (
-            "views.cartes_scolaires",
-            "afficher_cartes_scolaires",
+        "Import Massif Élèves": (
+            "views.import_masse", "afficher_import_masse",
         ),
-        "Emploi du temps": (
-            "views.emploi_du_temps",
-            "afficher_emploi_du_temps",
-        ),
+        "Cartes Scolaires": ("views.cartes_scolaires", "afficher_cartes_scolaires"),
+        "Emploi du temps": ("views.emploi_du_temps", "afficher_emploi_du_temps"),
         "Planification des évaluations": (
             "views.planification",
             "afficher_planification_evaluations",
@@ -932,7 +851,10 @@ def main():
             "afficher_consultation_notes",
         ),
         "Espace Inspection": ("views.espace_inspection", "afficher_espace_inspection"),
-        "Conseil de classe": ("views.conseil_classe", "afficher_conseil_classe"),
+        "Conseil de classe": (
+            "views.conseil_classe",
+            "afficher_conseil_classe",
+        ),
         "Bulletins": ("views.bulletins", "afficher_bulletins"),
         "Alerte Performance": (
             "views.alerte_performance",
@@ -943,19 +865,16 @@ def main():
             "afficher_espace_enseignants",
         ),
         "Enseignants": ("views.enseignants", "afficher_enseignants"),
-        "Personnels et rôles": (
-            "views.personnels_roles",
-            "afficher_personnels_roles",
-        ),
+        "Personnels et rôles": ("views.personnels_roles", "afficher_personnels_roles"),
         "Gestion Comptes": (
             "views.gestion_utilisateurs",
             "afficher_gestion_utilisateurs",
         ),
         "Import Programmes PDF": (
             "views.upload_programmes",
-            "afficher_import_programmes",
+            "afficher_upload_programmes",
         ),
-        "Encaissement": ("views.scolarite", "afficher_encaissement"),
+        "Encaissement": ("views.stats_encaissements", "afficher_stats_encaissements"),
         "Stats Encaissements": (
             "views.stats_encaissements",
             "afficher_stats_encaissements",
@@ -970,42 +889,33 @@ def main():
             "views.journal_activite",
             "afficher_journal_activite",
         ),
-        "Messages": ("views.communication", "afficher_messages"),
+        "Messages": ("views.messages", "afficher_messages"),
         "Communication Groupée": (
             "views.communication",
-            "afficher_communication_diffusion",
+            "afficher_communication",
         ),
-        "Notifications": (
-            "views.centre_notifications",
-            "afficher_centre_notifications",
-        ),
+        "Notifications": ("views.centre_notifications", "afficher_centre_notifications"),
         "Espace Parent": ("views.espace_parent", "afficher_espace_parent"),
         "Backup": ("views.backup", "backup"),
     }
 
-    route_info = ROUTES.get(menu_option)
-    if not route_info:
-        st.warning(f"Vue non configurée pour : {menu_option}")
+    route = ROUTES.get(menu_option)
+    if not route:
+        st.error(f"Route inconnue : {menu_option}")
         return
 
-    nom_module, nom_fonction = route_info
+    module_name, func_name = route
     try:
-        module = importlib.import_module(nom_module)
-        fonction_vue = _resoudre_fonction_vue(module, nom_fonction)
-        sig = inspect.signature(fonction_vue)
-        kwargs = {}
+        module = importlib.import_module(module_name)
+        vue_fn = _resoudre_fonction_vue(module, func_name)
+        sig = inspect.signature(vue_fn)
         if "school_id" in sig.parameters:
-            kwargs["school_id"] = st.session_state.get("school_id")
-        if "is_super_admin" in sig.parameters:
-            kwargs["is_super_admin"] = bool(
-                st.session_state.get("is_super_admin", False)
-            )
-        fonction_vue(**kwargs)
+            vue_fn(school_id=st.session_state.get("school_id"))
+        else:
+            vue_fn()
     except Exception as e:
-        logger.error(f"Erreur chargement vue '{menu_option}' ({nom_module}): {e}")
-        st.error(f"Erreur lors du chargement de la page '{menu_option}'.")
-
-    logger.info(f"Rendu total '{menu_option}' en {time.time() - start_total:.2f} s")
+        logger.error(f"Erreur rendu route '{menu_option}' ({module_name}.{func_name}): {e}")
+        st.error(f"Impossible d'afficher la page '{menu_option}'.")
 
 
 if __name__ == "__main__":

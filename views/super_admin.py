@@ -14,6 +14,8 @@ from database.queries import get_classes_cached, get_matieres_cached
 
 logger = logging.getLogger(__name__)
 
+TENANT_ADMIN_ROLE = "directeur"
+
 
 def _normalize_dt(value):
     if value is None:
@@ -23,13 +25,21 @@ def _normalize_dt(value):
     return datetime.combine(value, datetime.min.time())
 
 
+def _hash_password(raw_password: str) -> str:
+    return bcrypt.hashpw(
+        raw_password.encode("utf-8"), bcrypt.gensalt()
+    ).decode("utf-8")
+
+
 def _restore_super_admin_context():
     prev_id = st.session_state.pop("super_admin_previous_school_id", None)
     prev_name = st.session_state.pop("super_admin_previous_school_name", None)
     prev_code = st.session_state.pop("super_admin_previous_school_code", None)
     st.session_state["super_admin_impersonating"] = False
     st.session_state["school_id"] = prev_id
-    st.session_state["school_name"] = prev_name or "Gestion Scolaire Pro"
+    st.session_state["school_name"] = (
+        prev_name if prev_name else ("Plateforme Globale" if prev_id is None else "Gestion Scolaire Pro")
+    )
     if prev_code:
         st.session_state["school_code"] = prev_code
     else:
@@ -43,7 +53,6 @@ def _restore_super_admin_context():
 
 
 def afficher_super_admin():
-    # --- Injection CSS pour un design Premium Super Admin ---
     st.markdown(
         """
         <style>
@@ -56,7 +65,7 @@ def afficher_super_admin():
             margin-bottom: 25px;
             display: flex;
             align-items: center;
-            border-left: 5px solid #f59e0b; /* Liseré doré (Privilège) */
+            border-left: 5px solid #f59e0b;
         }
         .super-admin-card h2 { margin: 0; color: #ffffff; font-weight: 600; font-size: 1.8rem; padding-bottom: 5px; }
         .super-admin-card p { margin: 0; opacity: 0.9; font-size: 1rem; color: #e2e8f0; }
@@ -69,7 +78,6 @@ def afficher_super_admin():
         st.warning("⚠️ Accès strictement réservé au Super Administrateur.")
         return
 
-    # --- En-tête Design ---
     st.markdown(
         """
         <div class="super-admin-card">
@@ -117,7 +125,9 @@ def afficher_super_admin():
             if dates_valides and max(dates_valides) < aujourd_hui:
                 ecole.actif = False
                 utilisateurs_ecole = (
-                    db.query(User).filter(User.school_id == ecole.id).all()
+                    db.query(User)
+                    .filter(User.school_id == ecole.id, User.role != "super_admin")
+                    .all()
                 )
                 for u in utilisateurs_ecole:
                     if hasattr(u, "actif"):
@@ -130,7 +140,6 @@ def afficher_super_admin():
                 f"🔒 {nb_suspendus} établissement(s) expiré(s) automatiquement suspendu(s) !"
             )
             st.rerun()
-        # =========================================================
 
         # --- 1. KPI'S GLOBAUX DU SUPER ADMIN ---
         total_ecoles = db.query(School).count()
@@ -141,30 +150,16 @@ def afficher_super_admin():
 
         kpi1, kpi2, kpi3 = st.columns(3)
         with kpi1:
-            st.metric(
-                "🏢 Établissements Partenaires",
-                f"{total_ecoles}",
-                delta="Actifs / Inscrits",
-            )
+            st.metric("🏢 Établissements Partenaires", f"{total_ecoles}", delta="Actifs / Inscrits")
         with kpi2:
-            st.metric(
-                "👨‍🎓 Élèves (Global Plateforme)",
-                f"{total_eleves_plateforme}",
-                delta="Tous tenants",
-            )
+            st.metric("👨‍🎓 Élèves (Global Plateforme)", f"{total_eleves_plateforme}", delta="Tous tenants")
         with kpi3:
-            st.metric(
-                "👤 Utilisateurs Totaux",
-                f"{total_users_plateforme}",
-                delta="Sécurité IAM",
-            )
+            st.metric("👤 Utilisateurs Totaux", f"{total_users_plateforme}", delta="Sécurité IAM")
 
         st.markdown("---")
 
         # --- 2. SECTION DE SÉCURITÉ GLOBALE ---
-        with st.expander(
-            "🔒 Sécurité et Mises à jour globales des comptes", expanded=False
-        ):
+        with st.expander("🔒 Sécurité et Mises à jour globales des comptes", expanded=False):
             st.markdown(
                 "Si vous avez des comptes administrateurs ou censeurs créés avant la "
                 "mise en place de la sécurité, forcez ici l'exigence d'un changement "
@@ -186,6 +181,7 @@ def afficher_super_admin():
                     nb_maj = cibles_q.update(
                         {User.changer_mdp_requis: True}, synchronize_session=False
                     )
+                    db_sec_all.commit()
 
                     log_action_erp(
                         module="Super Admin",
@@ -198,8 +194,6 @@ def afficher_super_admin():
                         valeur_avant="Sécurité standard",
                         valeur_apres="Mise à jour obligatoire du mot de passe",
                     )
-
-                    db_sec_all.commit()
                     st.success(
                         f"✅ Succès ! {nb_maj} compte(s) configuré(s) pour exiger un changement de mot de passe."
                     )
@@ -214,9 +208,7 @@ def afficher_super_admin():
         # --- 3. AFFICHAGE DES DERNIERS ACCÈS CRÉÉS (WHATSAPP) ---
         if "last_created_credentials" in st.session_state:
             cred = st.session_state["last_created_credentials"]
-            st.success(
-                f"✅ Compte généré avec succès pour **{cred['school_name']}** !"
-            )
+            st.success(f"✅ Compte généré avec succès pour **{cred['school_name']}** !")
 
             lien_plateforme = "https://app.gestionscolairepro.com"
             msg = (
@@ -269,21 +261,16 @@ def afficher_super_admin():
                         unsafe_allow_html=True,
                     )
                 else:
-                    st.warning(
-                        "⚠️ Aucun numéro de téléphone valide n'a été renseigné pour ce contact."
-                    )
+                    st.warning("⚠️ Aucun numéro de téléphone valide n'a été renseigné pour ce contact.")
 
             with col_wa2:
                 if st.button("Fermer cet encadré"):
                     del st.session_state["last_created_credentials"]
                     st.rerun()
 
-            st.text_area(
-                "Copier le message d'accès (si besoin) :", value=msg, height=140
-            )
+            st.text_area("Copier le message d'accès (si besoin) :", value=msg, height=140)
             st.markdown("---")
 
-        # --- Déclaration des onglets ---
         tab1, tab2 = st.tabs(
             [
                 "🏫 Gestion des Établissements & Abonnements",
@@ -293,29 +280,17 @@ def afficher_super_admin():
 
         with tab1:
             st.markdown("### Liste des Établissements Partenaires")
-
             ecoles = db.query(School).order_by(School.id.asc()).all()
             if not ecoles:
-                st.info(
-                    "Aucun établissement enregistré pour le moment sur la plateforme."
-                )
+                st.info("Aucun établissement enregistré pour le moment sur la plateforme.")
             else:
                 for ecole in ecoles:
-                    statut_texte = (
-                        "✅ Actif"
-                        if getattr(ecole, "actif", True)
-                        else "⛔ Suspendu"
-                    )
-                    badge_essai = (
-                        " 🧪 [ESSAI]" if getattr(ecole, "is_trial", False) else ""
-                    )
+                    statut_texte = "✅ Actif" if getattr(ecole, "actif", True) else "⛔ Suspendu"
+                    badge_essai = " 🧪 [ESSAI]" if getattr(ecole, "is_trial", False) else ""
 
                     nb_eleves_ecole = (
                         db.query(Eleve)
-                        .filter(
-                            Eleve.school_id == ecole.id,
-                            Eleve.deleted_at.is_(None),
-                        )
+                        .filter(Eleve.school_id == ecole.id, Eleve.deleted_at.is_(None))
                         .count()
                     )
 
@@ -325,32 +300,20 @@ def afficher_super_admin():
                     ):
                         current_active_school = st.session_state.get("school_id")
                         if current_active_school == ecole.id:
-                            st.success(
-                                "🟢 Cet établissement est actuellement actif dans votre session de travail."
-                            )
+                            st.success("🟢 Cet établissement est actuellement actif dans votre session de travail.")
                         else:
                             if st.button(
                                 f"🚀 Basculer vers {ecole.nom}",
                                 key=f"switch_school_{ecole.id}",
                                 type="primary",
                             ):
-                                if not st.session_state.get(
-                                    "super_admin_impersonating"
-                                ):
-                                    st.session_state[
-                                        "super_admin_previous_school_id"
-                                    ] = current_active_school
-                                    st.session_state[
-                                        "super_admin_previous_school_name"
-                                    ] = st.session_state.get("school_name")
-                                    st.session_state[
-                                        "super_admin_previous_school_code"
-                                    ] = st.session_state.get("school_code")
+                                if not st.session_state.get("super_admin_impersonating"):
+                                    st.session_state["super_admin_previous_school_id"] = current_active_school
+                                    st.session_state["super_admin_previous_school_name"] = st.session_state.get("school_name")
+                                    st.session_state["super_admin_previous_school_code"] = st.session_state.get("school_code")
                                 st.session_state["school_id"] = ecole.id
                                 st.session_state["school_name"] = ecole.nom
-                                st.session_state["school_code"] = getattr(
-                                    ecole, "code", ""
-                                )
+                                st.session_state["school_code"] = getattr(ecole, "code", "")
                                 st.session_state["super_admin_impersonating"] = True
                                 st.cache_data.clear()
                                 logger.info(
@@ -359,136 +322,78 @@ def afficher_super_admin():
                                     ecole.id,
                                     ecole.nom,
                                 )
-                                st.success(
-                                    f"✅ Basculement réussi vers **{ecole.nom}** ! Redirection..."
-                                )
+                                st.success(f"✅ Basculement réussi vers **{ecole.nom}** ! Redirection...")
                                 st.rerun()
 
                         st.markdown("---")
 
                         with st.form(key=f"form_update_{ecole.id}"):
                             col1, col2 = st.columns(2)
-
                             with col1:
-                                st.write(
-                                    f"**Code :** {getattr(ecole, 'code', 'N/D')}"
-                                )
-                                st.write(
-                                    f"**Sous-domaine :** `{getattr(ecole, 'subdomain', 'N/D')}`"
-                                )
-                                st.write(
-                                    f"**Devise :** {getattr(ecole, 'devise', 'N/D')}"
-                                )
-                                st.write(
-                                    f"**Adresse :** {getattr(ecole, 'adresse', 'N/D')}"
-                                )
-                                st.write(
-                                    f"**Contacts :** {getattr(ecole, 'contacts', 'N/D')}"
-                                )
+                                st.write(f"**Code :** {getattr(ecole, 'code', 'N/D')}")
+                                st.write(f"**Sous-domaine :** `{getattr(ecole, 'subdomain', 'N/D')}`")
+                                st.write(f"**Devise :** {getattr(ecole, 'devise', 'N/D')}")
+                                st.write(f"**Adresse :** {getattr(ecole, 'adresse', 'N/D')}")
+                                st.write(f"**Contacts :** {getattr(ecole, 'contacts', 'N/D')}")
                                 if getattr(ecole, "is_trial", False):
                                     st.warning("🧪 Compte en mode Essai / Démo")
-                                    if (
-                                        hasattr(ecole, "trial_expires_at")
-                                        and ecole.trial_expires_at
-                                    ):
-                                        st.write(
-                                            f"**Fin d'essai :** {ecole.trial_expires_at.strftime('%d/%m/%Y')}"
-                                        )
+                                    if getattr(ecole, "trial_expires_at", None):
+                                        st.write(f"**Fin d'essai :** {ecole.trial_expires_at.strftime('%d/%m/%Y')}")
 
                             with col2:
-                                date_exp_actuelle = getattr(
-                                    ecole, "date_expiration", None
-                                )
+                                date_exp_actuelle = getattr(ecole, "date_expiration", None)
                                 statut_actuel = getattr(ecole, "actif", True)
-
                                 if not date_exp_actuelle:
-                                    date_exp_actuelle = datetime.now() + timedelta(
-                                        days=30
-                                    )
+                                    date_exp_actuelle = datetime.now() + timedelta(days=30)
 
                                 nouveau_statut_actif = st.checkbox(
-                                    "Établissement Actif",
-                                    value=statut_actuel,
-                                    key=f"actif_{ecole.id}",
+                                    "Établissement Actif", value=statut_actuel, key=f"actif_{ecole.id}"
                                 )
-
-                                if isinstance(date_exp_actuelle, datetime):
-                                    d_val = date_exp_actuelle.date()
-                                else:
-                                    d_val = (
-                                        datetime.now().date() + timedelta(days=30)
-                                    )
-
+                                d_val = (
+                                    date_exp_actuelle.date()
+                                    if isinstance(date_exp_actuelle, datetime)
+                                    else (datetime.now().date() + timedelta(days=30))
+                                )
                                 nouvelle_date_exp = st.date_input(
                                     "Date limite d'accès / Fin d'abonnement",
                                     value=d_val,
                                     key=f"exp_{ecole.id}",
                                 )
-
-                                submitted_update = st.form_submit_button(
-                                    "💾 Mettre à jour l'établissement"
-                                )
-                                if submitted_update:
-                                    ecole_maj = (
-                                        db.query(School)
-                                        .filter(School.id == ecole.id)
-                                        .first()
-                                    )
-                                    if ecole_maj:
-                                        ecole_maj.actif = nouveau_statut_actif
-                                        ecole_maj.date_expiration = (
-                                            datetime.combine(
-                                                nouvelle_date_exp,
-                                                datetime.min.time(),
+                                if st.form_submit_button("💾 Mettre à jour l'établissement"):
+                                    try:
+                                        ecole_maj = db.query(School).filter(School.id == ecole.id).first()
+                                        if ecole_maj:
+                                            ecole_maj.actif = nouveau_statut_actif
+                                            ecole_maj.date_expiration = datetime.combine(
+                                                nouvelle_date_exp, datetime.min.time()
                                             )
-                                        )
+                                            utilisateurs_ecole = (
+                                                db.query(User)
+                                                .filter(User.school_id == ecole.id, User.role != "super_admin")
+                                                .all()
+                                            )
+                                            for u in utilisateurs_ecole:
+                                                if hasattr(u, "actif"):
+                                                    u.actif = nouveau_statut_actif
+                                            db.commit()
 
-                                        utilisateurs_ecole = (
-                                            db.query(User)
-                                            .filter(User.school_id == ecole.id)
-                                            .all()
-                                        )
-                                        for u in utilisateurs_ecole:
-                                            if hasattr(u, "actif"):
-                                                u.actif = nouveau_statut_actif
-
-                                        log_action_erp(
-                                            module="Gestion des Tenants",
-                                            action=(
-                                                f"Mise à jour des droits pour "
-                                                f"l'établissement {ecole_maj.nom}"
-                                            ),
-                                            statut=(
-                                                "Critique"
-                                                if not nouveau_statut_actif
-                                                else "Succès"
-                                            ),
-                                            valeur_avant=(
-                                                f"Actif: {statut_actuel} | "
-                                                f"Exp: {d_val}"
-                                            ),
-                                            valeur_apres=(
-                                                f"Actif: {nouveau_statut_actif} | "
-                                                f"Exp: {nouvelle_date_exp}"
-                                            ),
-                                        )
-
-                                        db.commit()
-                                        st.success(
-                                            f"✅ Paramètres mis à jour pour {ecole_maj.nom} !"
-                                        )
-                                        st.rerun()
+                                            log_action_erp(
+                                                module="Gestion des Tenants",
+                                                action=f"Mise à jour des droits pour l'établissement {ecole_maj.nom}",
+                                                statut="Critique" if not nouveau_statut_actif else "Succès",
+                                                valeur_avant=f"Actif: {statut_actuel} | Exp: {d_val}",
+                                                valeur_apres=f"Actif: {nouveau_statut_actif} | Exp: {nouvelle_date_exp}",
+                                            )
+                                            st.success(f"✅ Paramètres mis à jour pour {ecole_maj.nom} !")
+                                            st.rerun()
+                                    except Exception as ex:
+                                        db.rollback()
+                                        st.error(f"Erreur lors de la mise à jour : {ex}")
 
                         st.markdown("---")
-                        st.markdown(
-                            "#### 👤 Gestion des Comptes Administrateurs / Censeurs"
-                        )
+                        st.markdown("#### 👤 Gestion des Comptes Administrateurs / Censeurs")
 
-                        utilisateurs_ecole = (
-                            db.query(User)
-                            .filter(User.school_id == ecole.id)
-                            .all()
-                        )
+                        utilisateurs_ecole = db.query(User).filter(User.school_id == ecole.id).all()
                         if utilisateurs_ecole:
                             noms_vus_super = set()
                             for u in utilisateurs_ecole:
@@ -501,270 +406,182 @@ def afficher_super_admin():
                                         f"`{'Oui' if u.changer_mdp_requis else 'Non'}`"
                                     )
                         else:
-                            st.warning(
-                                "⚠️ Aucun compte utilisateur n'est encore associé à cet établissement."
-                            )
+                            st.warning("⚠️ Aucun compte utilisateur n'est encore associé à cet établissement.")
 
                         with st.form(key=f"form_admin_existant_{ecole.id}"):
-                            st.write(
-                                "Créer ou réinitialiser un accès administrateur pour cette école :"
-                            )
-                            adm_username = st.text_input(
-                                "Identifiant de connexion",
-                                key=f"adm_user_{ecole.id}",
-                            )
-                            adm_password = st.text_input(
-                                "Mot de passe provisoire",
-                                type="password",
-                                key=f"adm_pass_{ecole.id}",
-                            )
-                            btn_save_adm = st.form_submit_button(
-                                "Créer / Réinitialiser le compte Admin"
-                            )
-
-                            if btn_save_adm:
-                                if not adm_username.strip() or not adm_password.strip():
-                                    st.error(
-                                        "Veuillez renseigner l'identifiant et le mot de passe."
-                                    )
-                                elif len(adm_password) < 6:
-                                    st.error(
-                                        "Le mot de passe provisoire doit contenir au moins 6 caractères."
-                                    )
+                            st.write("Créer ou réinitialiser un accès administrateur pour cette école :")
+                            adm_username = st.text_input("Identifiant de connexion", key=f"adm_user_{ecole.id}")
+                            adm_password = st.text_input("Mot de passe provisoire", type="password", key=f"adm_pass_{ecole.id}")
+                            if st.form_submit_button("Créer / Réinitialiser le compte Admin"):
+                                clean_u = adm_username.strip()
+                                clean_p = adm_password.strip()
+                                if not clean_u or not clean_p:
+                                    st.error("Veuillez renseigner l'identifiant et le mot de passe.")
+                                elif len(clean_p) < 6:
+                                    st.error("Le mot de passe provisoire doit contenir au moins 6 caractères.")
                                 else:
-                                    existing_usr = (
-                                        db.query(User)
-                                        .filter(
-                                            func.lower(User.username)
-                                            == func.lower(adm_username.strip())
+                                    try:
+                                        existing_usr = (
+                                            db.query(User)
+                                            .filter(func.lower(User.username) == func.lower(clean_u))
+                                            .first()
                                         )
-                                        .first()
-                                    )
-                                    if existing_usr:
-                                        if existing_usr.school_id == ecole.id:
-                                            existing_usr.password = bcrypt.hashpw(
-                                                adm_password.encode("utf-8"),
-                                                bcrypt.gensalt(),
-                                            ).decode("utf-8")
-                                            existing_usr.role = "admin"
-                                            existing_usr.changer_mdp_requis = True
+                                        hashed_p = _hash_password(clean_p)
+                                        if existing_usr:
+                                            if existing_usr.school_id == ecole.id:
+                                                existing_usr.password = hashed_p
+                                                if existing_usr.role != "super_admin":
+                                                    existing_usr.role = TENANT_ADMIN_ROLE
+                                                existing_usr.changer_mdp_requis = True
+                                                if hasattr(existing_usr, "actif"):
+                                                    existing_usr.actif = True
+                                                db.commit()
+
+                                                log_action_erp(
+                                                    module="Gestion des Tenants",
+                                                    action=f"Réinitialisation du compte administrateur '{clean_u}' pour {ecole.nom}",
+                                                    statut="Critique",
+                                                    valeur_avant="Ancien mot de passe",
+                                                    valeur_apres="Nouveau mot de passe provisoire exigé",
+                                                )
+                                                st.session_state["last_created_credentials"] = {
+                                                    "school_name": ecole.nom,
+                                                    "username": clean_u,
+                                                    "password": clean_p,
+                                                    "contacts": ecole.contacts or "",
+                                                }
+                                                st.success(f"✅ Compte {clean_u} mis à jour avec succès !")
+                                                st.rerun()
+                                            else:
+                                                st.error("⛔ Cet identifiant est déjà utilisé dans une autre école.")
+                                        else:
+                                            nouveau_compte = User(
+                                                school_id=ecole.id,
+                                                username=clean_u,
+                                                password=hashed_p,
+                                                role=TENANT_ADMIN_ROLE,
+                                                changer_mdp_requis=True,
+                                            )
+                                            if hasattr(nouveau_compte, "actif"):
+                                                nouveau_compte.actif = True
+                                            db.add(nouveau_compte)
+                                            db.commit()
 
                                             log_action_erp(
                                                 module="Gestion des Tenants",
-                                                action=(
-                                                    f"Réinitialisation du compte "
-                                                    f"administrateur '{adm_username.strip()}' "
-                                                    f"pour {ecole.nom}"
-                                                ),
-                                                statut="Critique",
-                                                valeur_avant="Ancien mot de passe",
-                                                valeur_apres=(
-                                                    "Nouveau mot de passe provisoire exigé"
-                                                ),
+                                                action=f"Création d'un nouveau compte administrateur '{clean_u}' pour {ecole.nom}",
+                                                statut="Succès",
+                                                valeur_avant="Inexistant",
+                                                valeur_apres="Compte actif avec mot de passe provisoire",
                                             )
-                                            db.commit()
-
-                                            st.session_state[
-                                                "last_created_credentials"
-                                            ] = {
+                                            st.session_state["last_created_credentials"] = {
                                                 "school_name": ecole.nom,
-                                                "username": adm_username.strip(),
-                                                "password": adm_password.strip(),
+                                                "username": clean_u,
+                                                "password": clean_p,
                                                 "contacts": ecole.contacts or "",
                                             }
-                                            st.success(
-                                                f"✅ Compte {adm_username.strip()} mis à jour avec succès !"
-                                            )
+                                            st.success(f"✅ Compte administrateur `{clean_u}` créé avec succès pour {ecole.nom} !")
                                             st.rerun()
-                                        else:
-                                            st.error(
-                                                "⛔ Cet identifiant est déjà utilisé par un autre utilisateur dans une autre école."
-                                            )
-                                    else:
-                                        hashed_p = bcrypt.hashpw(
-                                            adm_password.encode("utf-8"),
-                                            bcrypt.gensalt(),
-                                        ).decode("utf-8")
-                                        nouveau_compte = User(
-                                            school_id=ecole.id,
-                                            username=adm_username.strip(),
-                                            password=hashed_p,
-                                            role="admin",
-                                            changer_mdp_requis=True,
-                                        )
-                                        db.add(nouveau_compte)
-
-                                        log_action_erp(
-                                            module="Gestion des Tenants",
-                                            action=(
-                                                f"Création d'un nouveau compte "
-                                                f"administrateur '{adm_username.strip()}' "
-                                                f"pour {ecole.nom}"
-                                            ),
-                                            statut="Succès",
-                                            valeur_avant="Inexistant",
-                                            valeur_apres=(
-                                                "Compte actif avec mot de passe provisoire"
-                                            ),
-                                        )
-                                        db.commit()
-
-                                        st.session_state[
-                                            "last_created_credentials"
-                                        ] = {
-                                            "school_name": ecole.nom,
-                                            "username": adm_username.strip(),
-                                            "password": adm_password.strip(),
-                                            "contacts": ecole.contacts or "",
-                                        }
-                                        st.success(
-                                            f"✅ Compte administrateur `{adm_username.strip()}` "
-                                            f"créé avec succès pour {ecole.nom} !"
-                                        )
-                                        st.rerun()
+                                    except Exception as ex:
+                                        db.rollback()
+                                        st.error(f"Erreur lors de l'opération compte : {ex}")
 
         with tab2:
-            st.markdown(
-                "### Enregistrer un Nouvel Établissement et son Administrateur"
-            )
+            st.markdown("### Enregistrer un Nouvel Établissement et son Administrateur")
             with st.form("form_create_school"):
                 st.markdown("#### 1. Informations de l'établissement")
-                code_ecole = st.text_input(
-                    "Code unique de l'établissement (ex: RAHMAT, CHALLENGE)"
-                )
+                code_ecole = st.text_input("Code unique de l'établissement (ex: RAHMAT, CHALLENGE)")
                 nom_ecole = st.text_input("Nom de l'établissement")
-                devise_ecole = st.text_input(
-                    "Devise", value="Discipline - Qualité - Réussite"
-                )
-                adresse_ecole = st.text_input(
-                    "Adresse / Quartier, Ville", value="Niamey, Niger"
-                )
-                contacts_ecole = st.text_input(
-                    "Numéros de téléphone (séparés par /)"
-                )
+                devise_ecole = st.text_input("Devise", value="Discipline - Qualité - Réussite")
+                adresse_ecole = st.text_input("Adresse / Quartier, Ville", value="Niamey, Niger")
+                contacts_ecole = st.text_input("Numéros de téléphone (séparés par /)")
 
                 periode_essai_jours = st.number_input(
-                    "Période d'essai (en jours)",
-                    min_value=1,
-                    max_value=365,
-                    value=14,
+                    "Période d'essai (en jours)", min_value=1, max_value=365, value=14
                 )
 
                 st.markdown("#### 2. Compte Administrateur / Censeur initial")
-                admin_username = st.text_input(
-                    "Identifiant de connexion (ex: admin_rahmat)"
-                )
-                admin_password = st.text_input(
-                    "Mot de passe provisoire", type="password"
-                )
+                admin_username = st.text_input("Identifiant de connexion (ex: admin_rahmat)")
+                admin_password = st.text_input("Mot de passe provisoire", type="password")
 
-                submitted_school = st.form_submit_button(
-                    "Créer l'établissement et générer le compte"
-                )
+                if st.form_submit_button("Créer l'établissement et générer le compte"):
+                    code_nettoye = code_ecole.strip().upper()
+                    nom_nettoye = nom_ecole.strip()
+                    user_nettoye = admin_username.strip()
+                    pass_nettoye = admin_password.strip()
 
-                if submitted_school:
-                    if not nom_ecole.strip() or not code_ecole.strip():
-                        st.error(
-                            "⚠️ Le nom et le code unique de l'établissement sont obligatoires."
-                        )
-                    elif not admin_username.strip() or not admin_password.strip():
-                        st.error(
-                            "⚠️ L'identifiant et le mot de passe administrateur sont obligatoires."
-                        )
-                    elif len(admin_password) < 6:
-                        st.error(
-                            "⚠️ Le mot de passe provisoire doit contenir au moins 6 caractères."
-                        )
+                    if not nom_nettoye or not code_nettoye:
+                        st.error("⚠️ Le nom et le code unique de l'établissement sont obligatoires.")
+                    elif not user_nettoye or not pass_nettoye:
+                        st.error("⚠️ L'identifiant et le mot de passe administrateur sont obligatoires.")
+                    elif len(pass_nettoye) < 6:
+                        st.error("⚠️ Le mot de passe provisoire doit contenir au moins 6 caractères.")
                     else:
-                        code_nettoye = code_ecole.strip().upper()
-                        code_existant = (
-                            db.query(School)
-                            .filter(School.code == code_nettoye)
-                            .first()
-                        )
-
-                        if code_existant:
-                            st.error(
-                                f"⚠️ Un établissement avec le code '{code_nettoye}' existe déjà."
-                            )
-                        else:
-                            user_existant = (
-                                db.query(User)
-                                .filter(
-                                    func.lower(User.username)
-                                    == func.lower(admin_username.strip())
-                                )
+                        try:
+                            code_existant = (
+                                db.query(School)
+                                .filter(func.upper(School.code) == code_nettoye)
                                 .first()
                             )
-
-                            if user_existant:
-                                st.error(
-                                    f"⚠️ L'identifiant '{admin_username.strip()}' est déjà utilisé."
-                                )
+                            user_existant = (
+                                db.query(User)
+                                .filter(func.lower(User.username) == func.lower(user_nettoye))
+                                .first()
+                            )
+                            if code_existant:
+                                st.error(f"⛔ Le code établissement `{code_nettoye}` existe déjà.")
+                            elif user_existant:
+                                st.error(f"⛔ L'identifiant `{user_nettoye}` est déjà utilisé.")
                             else:
-                                date_expiration_val = datetime.now() + timedelta(
-                                    days=periode_essai_jours
-                                )
-
+                                date_exp = datetime.now() + timedelta(days=int(periode_essai_jours))
                                 nouvelle_ecole = School(
                                     code=code_nettoye,
-                                    nom=nom_ecole.strip(),
-                                    devise=devise_ecole.strip(),
-                                    adresse=adresse_ecole.strip(),
+                                    nom=nom_nettoye,
+                                    devise=devise_ecole.strip() or "Discipline - Qualité - Réussite",
+                                    adresse=adresse_ecole.strip() or "Niamey, Niger",
                                     contacts=contacts_ecole.strip(),
                                     actif=True,
-                                    date_expiration=date_expiration_val,
-                                    is_trial=True,
-                                    trial_expires_at=date_expiration_val,
+                                    date_expiration=date_exp,
                                 )
-                                db.add(nouvelle_ecole)
-                                db.commit()
-                                db.refresh(nouvelle_ecole)
+                                if hasattr(nouvelle_ecole, "is_trial"):
+                                    nouvelle_ecole.is_trial = True
+                                if hasattr(nouvelle_ecole, "trial_expires_at"):
+                                    nouvelle_ecole.trial_expires_at = date_exp
+                                if hasattr(nouvelle_ecole, "subdomain"):
+                                    nouvelle_ecole.subdomain = code_nettoye.lower()
 
-                                hashed_pwd = bcrypt.hashpw(
-                                    admin_password.encode("utf-8"),
-                                    bcrypt.gensalt(),
-                                ).decode("utf-8")
-                                nouvel_admin = User(
+                                db.add(nouvelle_ecole)
+                                db.flush()
+
+                                nouveau_admin = User(
                                     school_id=nouvelle_ecole.id,
-                                    username=admin_username.strip(),
-                                    password=hashed_pwd,
-                                    role="admin",
+                                    username=user_nettoye,
+                                    password=_hash_password(pass_nettoye),
+                                    role=TENANT_ADMIN_ROLE,
                                     changer_mdp_requis=True,
                                 )
-                                db.add(nouvel_admin)
+                                if hasattr(nouveau_admin, "actif"):
+                                    nouveau_admin.actif = True
+                                db.add(nouveau_admin)
+                                db.commit()
 
                                 log_action_erp(
                                     module="Gestion des Tenants",
-                                    action=(
-                                        f"Création du nouvel établissement "
-                                        f"'{nom_ecole.strip()}' (Code: {code_nettoye})"
-                                    ),
+                                    action=f"Création de l'établissement {nom_nettoye} ({code_nettoye}) et du compte {user_nettoye}",
                                     statut="Succès",
                                     valeur_avant="Inexistant",
-                                    valeur_apres=(
-                                        f"Créé avec admin '{admin_username.strip()}' "
-                                        f"(Essai {periode_essai_jours}j)"
-                                    ),
+                                    valeur_apres=f"school_id={nouvelle_ecole.id} | role={TENANT_ADMIN_ROLE}",
                                 )
-                                db.commit()
-
                                 st.session_state["last_created_credentials"] = {
-                                    "school_name": nom_ecole.strip(),
-                                    "username": admin_username.strip(),
-                                    "password": admin_password.strip(),
+                                    "school_name": nom_nettoye,
+                                    "username": user_nettoye,
+                                    "password": pass_nettoye,
                                     "contacts": contacts_ecole.strip(),
                                 }
-
-                                st.success(
-                                    f"✅ L'établissement **{nom_ecole}** et son compte "
-                                    f"administrateur ont été créés avec succès "
-                                    f"(Essai de {periode_essai_jours} jours) !"
-                                )
+                                st.success(f"✅ Établissement **{nom_nettoye}** créé avec succès !")
                                 st.rerun()
-
+                        except Exception as ex:
+                            db.rollback()
+                            st.error(f"Erreur lors de la création de l'établissement : {ex}")
     finally:
         db.close()
-
-
-afficher_super_admin_global = afficher_super_admin
